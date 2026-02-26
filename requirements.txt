@@ -1,0 +1,25 @@
+# PatrickQuant - 量化交易系统依赖
+
+# ========== vn.py 核心 ==========
+vnpy==4.3.0
+vnpy-ctp==6.7.11.2
+vnpy-ctastrategy==1.4.1
+vnpy-sqlite==1.1.3
+
+# ========== Dashboard 后端 ==========
+fastapi>=0.104.0
+uvicorn>=0.24.0
+sqlalchemy>=2.0.0
+
+# ========== 数据获取 ==========
+tinyshare>=0.1027.0
+
+# ========== 基础依赖（会自动安装） ==========
+pandas>=2.0.0
+numpy>=2.0.0
+plotly>=6.0.0
+loguru>=0.7.0
+ta-lib>=0.6.0
+
+# ========== 可选通知扩展 ==========
+# requests>=2.32.0  # Telegram 通知需要
