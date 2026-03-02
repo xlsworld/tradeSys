@@ -3,9 +3,45 @@
 封装 Tushare/Tinyshare 接口
 """
 
+import time
+import threading
 from datetime import datetime, date, timedelta
 from typing import List, Dict, Any, Optional
 import pandas as pd
+
+
+class RateLimiter:
+    """简单的滑动窗口限流器"""
+
+    def __init__(self, max_calls: int = 110, period: float = 60.0):
+        """
+        Args:
+            max_calls: 时间窗口内最大调用次数（留点余量，接口限制120）
+            period: 时间窗口（秒）
+        """
+        self.max_calls = max_calls
+        self.period = period
+        self._calls: list = []
+        self._lock = threading.Lock()
+
+    def wait(self):
+        """在调用 API 前调用此方法，会自动等待直到不超限"""
+        with self._lock:
+            now = time.monotonic()
+            # 清除过期记录
+            self._calls = [t for t in self._calls if now - t < self.period]
+            if len(self._calls) >= self.max_calls:
+                sleep_time = self.period - (now - self._calls[0]) + 0.1
+                if sleep_time > 0:
+                    print(f"  ⏳ API 限流，等待 {sleep_time:.1f}s ...")
+                    time.sleep(sleep_time)
+                    now = time.monotonic()
+                    self._calls = [t for t in self._calls if now - t < self.period]
+            self._calls.append(time.monotonic())
+
+
+# 全局限流器实例（120次/分钟，留10次余量 -> 110）
+_rate_limiter = RateLimiter(max_calls=110, period=60.0)
 
 
 class DataSourceConnector:
@@ -71,6 +107,7 @@ class TinyshareConnector(DataSourceConnector):
             start_date = (datetime.now() - timedelta(days=365)).strftime("%Y%m%d")
         
         try:
+            _rate_limiter.wait()
             df = self.pro.fut_daily(ts_code=ts_code, start_date=start_date, end_date=end_date)
             if df is not None and len(df) > 0:
                 # 标准化列名
@@ -112,6 +149,7 @@ class TinyshareConnector(DataSourceConnector):
             api_freq = freq_map.get(freq, '1MIN')
             
             # 注意：实际接口可能需要调整
+            _rate_limiter.wait()
             df = self.pro.rt_fut_min(ts_code=ts_code, freq=api_freq)
             if df is not None and len(df) > 0:
                 return df
@@ -154,6 +192,7 @@ class TinyshareConnector(DataSourceConnector):
     def get_fut_basic(self, exchange: str = None) -> pd.DataFrame:
         """获取期货合约基本信息"""
         try:
+            _rate_limiter.wait()
             df = self.pro.fut_basic(exchange=exchange, fut_type='2')
             return df if df is not None else pd.DataFrame()
         except Exception as e:
@@ -164,6 +203,7 @@ class TinyshareConnector(DataSourceConnector):
         """获取主力合约代码"""
         try:
             today = datetime.now().strftime("%Y%m%d")
+            _rate_limiter.wait()
             df = self.pro.fut_daily(trade_date=today)
             if df is not None:
                 symbol_contracts = df[df['ts_code'].str.startswith(symbol)]

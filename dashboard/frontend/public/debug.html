@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>Debug - PatrickQuant</title>
+  <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+  <script src="https://unpkg.com/axios/dist/axios.min.js"></script>
+</head>
+<body>
+  <div id="app">
+    <h1>API Debug (修复后)</h1>
+    <div v-if="loading">Loading...</div>
+    <div v-else>
+      <h2>Trades Data</h2>
+      <pre>{{ debugInfo }}</pre>
+      
+      <h3>数据预览</h3>
+      <pre>{{ dataPreview }}</pre>
+    </div>
+  </div>
+  
+  <script>
+    const { createApp, ref, onMounted } = Vue;
+    
+    createApp({
+      setup() {
+        const loading = ref(true);
+        const debugInfo = ref('');
+        const dataPreview = ref('');
+        
+        onMounted(async () => {
+          try {
+            // 模拟 api/index.ts 的调用方式
+            const res = await axios.get('/api/trades?limit=20');
+            
+            // 检查 res.data 的类型
+            const typeOfData = typeof res.data;
+            const isArray = Array.isArray(res.data);
+            const keys = Object.keys(res.data || {});
+            
+            debugInfo.value = `
+res.data 类型: ${typeOfData}
+是否是数组: ${isArray}
+Keys: ${keys.join(', ')}
+数据长度: ${isArray ? res.data.length : 'N/A'}
+            `.trim();
+            
+            // 如果是数组，显示第一条数据
+            if (isArray && res.data.length > 0) {
+              dataPreview.value = JSON.stringify(res.data[0], null, 2);
+            } else {
+              dataPreview.value = 'res.data: ' + JSON.stringify(res.data, null, 2);
+            }
+          } catch (e) {
+            debugInfo.value = 'Error: ' + e.message;
+          } finally {
+            loading.value = false;
+          }
+        });
+        
+        return { loading, debugInfo, dataPreview };
+      }
+    }).mount('#app');
+  </script>
+</body>
+</html>

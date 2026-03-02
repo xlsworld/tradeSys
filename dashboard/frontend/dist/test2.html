@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>API Test - PatrickQuant</title>
+  <script type="module">
+    // 模拟 api/index.ts 的调用
+    import axios from 'https://cdn.jsdelivr.net/npm/axios@1.6.8/+esm';
+    
+    const apiClient = axios.create({
+      baseURL: '/api',
+      timeout: 10000
+    });
+    
+    // 响应拦截器
+    apiClient.interceptors.response.use(
+      (response) => {
+        const apiRes = response.data;
+        if (apiRes.code !== 200) {
+          throw new Error(apiRes.message);
+        }
+        // 替换 response.data 为实际业务数据
+        response.data = apiRes.data;
+        return response;
+      },
+      (error) => {
+        throw error;
+      }
+    );
+    
+    // 辅助函数
+    const extractData = (promise) => promise.then(res => res.data);
+    
+    async function test() {
+      try {
+        const result = await extractData(apiClient.get('/trades?limit=20'));
+        document.getElementById('result').textContent = 
+          '✅ 成功!\n类型: ' + typeof result + '\n是否数组: ' + Array.isArray(result) + 
+          '\n长度: ' + result.length + '\n\n第一条数据:\n' + 
+          JSON.stringify(result[0], null, 2);
+      } catch (e) {
+        document.getElementById('result').textContent = '❌ 错误: ' + e.message;
+      }
+    }
+    
+    test();
+  </script>
+</head>
+<body>
+  <h1>API 拦截器测试</h1>
+  <pre id="result">加载中...</pre>
+</body>
+</html>

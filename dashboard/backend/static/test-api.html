@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>API Test</title>
+</head>
+<body>
+  <h1>API Test</h1>
+  <pre id="result">Loading...</pre>
+  <script>
+    fetch('/api/trades?limit=20')
+      .then(res => res.json())
+      .then(data => {
+        document.getElementById('result').textContent = 
+          'Type: ' + typeof data + '\n' +
+          'Keys: ' + Object.keys(data).join(', ') + '\n' +
+          'data is array: ' + Array.isArray(data.data) + '\n' +
+          'data.length: ' + (data.data ? data.data.length : 'N/A') + '\n\n' +
+          'Full response:\n' + JSON.stringify(data, null, 2);
+      })
+      .catch(err => {
+        document.getElementById('result').textContent = 'Error: ' + err.message;
+      });
+  </script>
+</body>
+</html>
