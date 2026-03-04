@@ -15,7 +15,7 @@ BASE_DIR = Path(__file__).parent.parent
 
 def main():
     print("=" * 60)
-    print("🚀 PatrickQuant Dashboard 启动器")
+    print("🚀 TradingSystem Dashboard 启动器")
     print("=" * 60)
     
     # 检查依赖

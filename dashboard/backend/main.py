@@ -29,9 +29,9 @@ def create_app():
         print("👋 服务关闭")
     
     app = FastAPI(
-        title="PatrickQuant Dashboard API",
+        title="TradingSystem Dashboard API",
         version="1.0.0",
-        description="PatrickQuant 量化交易系统后端 API",
+        description="TradingSystem 量化交易系统后端 API",
         lifespan=lifespan
     )
     

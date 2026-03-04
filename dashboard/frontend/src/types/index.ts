@@ -150,6 +150,35 @@ export interface Signal {
 }
 
 /**
+ * 交易信号
+ */
+export interface TradeSignal {
+  symbol: string
+  name: string
+  exchange: string
+  date: string
+  signal_type: string
+  direction: 'LONG' | 'SHORT'
+  price: number
+  stop_price: number
+  stop_distance: number
+  stop_loss_per_lot: number
+  volume: number
+  atr: number
+  ma40: number
+  multiplier: number
+}
+
+export interface SignalScanResult {
+  signals: TradeSignal[]
+  scan_time: string
+  cached: boolean
+  strategy: string
+  total_symbols: number
+  signal_count: number
+}
+
+/**
  * 图表配置
  */
 export interface ChartOptions {

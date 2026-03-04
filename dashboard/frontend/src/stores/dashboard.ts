@@ -6,7 +6,7 @@ import type {
   Position, 
   EquityPoint, 
   DailyPnl,
-  BacktestResult 
+  BacktestResult
 } from '@/types'
 import { dashboardApi, backtestApi } from '@/api'
 
@@ -179,6 +179,6 @@ export const useDashboardStore = defineStore('dashboard', () => {
     deleteBacktest,
     refreshAll,
     selectBacktest,
-    clearSelectedBacktest
+    clearSelectedBacktest,
   }
 })

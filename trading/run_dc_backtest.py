@@ -4,8 +4,15 @@ DC EZ Money Sniper 策略回测脚本
 使用 market_data 模块获取行情数据，模拟日线级别回测，
 将结果写入 dashboard 数据库。
 
-品种：苹果(AP)、棉花(CF)、橡胶(RU)、PTA(TA)
-时间：最近一年
+完全对齐 dc_ez_money_sniper.py 策略状态机逻辑：
+- 状态机：WAITING_D -> WAITING_C -> STAGE_1 -> STAGE_2 -> STAGE_3 -> DORMANT
+- D日失效后当天立即检查降级D
+- DC假死复活机制（4天内收5→2天观察→突破K线高点复活）
+- 加速K线止盈
+- 123结构止盈4档
+- 波幅定性（长一>=15% / 短一<15%）影响3阶段操作
+- 失败减仓（100%/70%/50%）
+- 节奏点控制（反突≤1次、正突≤2次）
 """
 
 import sys
@@ -15,6 +22,7 @@ import pandas as pd
 from pathlib import Path
 from datetime import datetime, date, timedelta
 from typing import Dict, List, Optional, Tuple
+from enum import Enum
 
 # 项目路径
 PROJECT_ROOT = Path(__file__).parent.parent
@@ -304,12 +312,12 @@ SYMBOL_CONFIG = {
 }
 
 
-# ==================== 简化版策略回测引擎 ====================
+# ==================== 策略回测引擎 ====================
 
 class DCBacktestEngine:
     """
     DC EZ Money Sniper 日线级别回测引擎
-    直接消费 DataFrame 日K数据，模拟策略核心逻辑
+    完全对齐 dc_ez_money_sniper.py 策略状态机逻辑
     """
 
     def __init__(
@@ -319,6 +327,7 @@ class DCBacktestEngine:
         rate: float = 0.0001,
         slippage: float = 1.0,
         price_tick: float = 1.0,
+        vt_symbol: str = "",
         # 策略参数
         ma_window: int = 40,
         ma5_window: int = 5,
@@ -329,6 +338,17 @@ class DCBacktestEngine:
         breakeven_trigger_atr: float = 1.5,
         add_position_min_atr: float = 1.0,
         zheng_tu_advantage_atr: float = 0.2,
+        # 新增参数（对齐策略文件）
+        long_one_threshold: float = 15.0,
+        dc_observe_days: int = 4,
+        dc_revive_days: int = 2,
+        stage3_short_max_attempts: int = 3,
+        stage3_long_max_attempts: int = 2,
+        stage3_consolidation_days: int = 10,
+        accel_k_min_gain: float = 10.0,
+        profit_tier_1: float = 10.0,
+        profit_tier_2: float = 20.0,
+        profit_tier_3: float = 30.0,
     ):
         self.initial_capital = capital
         self.capital = capital
@@ -336,6 +356,7 @@ class DCBacktestEngine:
         self.rate = rate
         self.slippage = slippage
         self.price_tick = price_tick
+        self.vt_symbol = vt_symbol
 
         self.ma_window = ma_window
         self.ma5_window = ma5_window
@@ -346,6 +367,18 @@ class DCBacktestEngine:
         self.breakeven_trigger_atr = breakeven_trigger_atr
         self.add_position_min_atr = add_position_min_atr
         self.zheng_tu_advantage_atr = zheng_tu_advantage_atr
+
+        # 新增参数
+        self.long_one_threshold = long_one_threshold
+        self.dc_observe_days = dc_observe_days
+        self.dc_revive_days = dc_revive_days
+        self.stage3_short_max_attempts = stage3_short_max_attempts
+        self.stage3_long_max_attempts = stage3_long_max_attempts
+        self.stage3_consolidation_days = stage3_consolidation_days
+        self.accel_k_min_gain = accel_k_min_gain
+        self.profit_tier_1 = profit_tier_1
+        self.profit_tier_2 = profit_tier_2
+        self.profit_tier_3 = profit_tier_3
 
         # 状态
         self.state = "WAITING_D"
@@ -358,8 +391,15 @@ class DCBacktestEngine:
         self.has_degraded_d = False
         self.degraded_d_close = 0.0
 
+        # DC假死复活
+        self.dc_days_since_confirm = 0
+        self.dc_in_death_watch = False
+        self.dc_death_countdown = 0
+        self.dc_death_bar_high = 0.0
+        self.dc_death_bar_low = 0.0
+
         # 持仓
-        self.positions = []  # [{entry_price, stop_price, volume, breakeven}]
+        self.positions = []  # [{entry_price, stop_price, volume, breakeven, entry_atr, entry_date, action}]
         self.last_entry_price = 0.0
 
         # 阶段追踪
@@ -367,12 +407,24 @@ class DCBacktestEngine:
         self.stage1_highest = 0.0
         self.stage1_lowest = 999999.0
         self.stage1_gain_pct = 0.0
+        self.wave_type = "UNKNOWN"  # "UNKNOWN" / "SHORT_ONE" / "LONG_ONE"
         self.stage2_lowest = 0.0
         self.stage2_highest = 999999.0
+        self.stage3_attempt_count = 0
+        self.stage3_consolidation_count = 0
+
+        # 加速K线追踪
+        self.max_range_in_trend = 0.0
+        self.consecutive_new_extremes = 0
+        self.is_post_close5_recovery = False
+
+        # 节奏点控制
+        self.rhythm_zheng_tu_count = 0
+        self.rhythm_total_failures = 0
 
         # 记录
-        self.trades = []           # 原始操作流水
-        self.trade_pairs = []      # 开平仓配对明细
+        self.trades = []
+        self.trade_pairs = []
         self.equity_curve = []
         self.daily_pnl = []
 
@@ -390,6 +442,12 @@ class DCBacktestEngine:
         n = len(closes)
         equity = self.initial_capital
         prev_equity = equity
+
+        # 前日K线数据（用于加速K线检测等）
+        prev_bar_high = 0.0
+        prev_bar_low = 0.0
+        prev2_bar_high = 0.0
+        prev2_bar_low = 0.0
 
         for i in range(self.ma_window + 5, n):
             bar_date = str(dates[i])
@@ -414,6 +472,10 @@ class DCBacktestEngine:
 
             if atr <= 0:
                 self._record_equity(bar_date, equity, bar_close)
+                prev2_bar_high = prev_bar_high
+                prev2_bar_low = prev_bar_low
+                prev_bar_high = bar_high
+                prev_bar_low = bar_low
                 continue
 
             # 10日最高最低（不含当日）
@@ -441,6 +503,10 @@ class DCBacktestEngine:
             self.direction = new_dir
             if new_dir == "NO_TRADE":
                 self._record_equity(bar_date, equity, bar_close)
+                prev2_bar_high = prev_bar_high
+                prev2_bar_low = prev_bar_low
+                prev_bar_high = bar_high
+                prev_bar_low = bar_low
                 continue
 
             # 持仓止损检查
@@ -448,6 +514,10 @@ class DCBacktestEngine:
 
             # 保本检查
             self._check_breakeven(bar_close, atr)
+
+            # DC天数追踪
+            if self.state in ("STAGE_1", "STAGE_2", "STAGE_3"):
+                self.dc_days_since_confirm += 1
 
             # 状态机
             if self.state == "WAITING_D":
@@ -457,20 +527,45 @@ class DCBacktestEngine:
                 self._check_c(bar_close, bar_low, bar_high, ma5, atr, bar_date, equity)
 
             elif self.state == "STAGE_1":
-                # 更新极值
-                if self.direction == "LONG":
-                    self.stage1_highest = max(self.stage1_highest, bar_high)
+                # DC假死复活检查
+                if not self._check_dc_death_and_revive(bar_close, bar_high, bar_low, ma5, bar_date, equity):
+                    pass  # DC死亡，已在内部处理
                 else:
-                    self.stage1_lowest = min(self.stage1_lowest, bar_low)
-                # 进2阶段
-                if self.direction == "LONG" and bar_close < ma5:
-                    self._enter_stage2(bar_low, bar_high)
-                elif self.direction == "SHORT" and bar_close > ma5:
-                    self._enter_stage2(bar_low, bar_high)
-                else:
-                    # 尝试正突加仓
-                    equity = self._try_zheng_tu(bar_high, bar_low, bar_open,
-                                                 yest_high, yest_low, atr, bar_date, equity)
+                    # 更新极值
+                    if self.direction == "LONG":
+                        self.stage1_highest = max(self.stage1_highest, bar_high)
+                    else:
+                        self.stage1_lowest = min(self.stage1_lowest, bar_low)
+
+                    # 加速K线检测
+                    accel_exit = self._check_acceleration_candle(
+                        bar_close, bar_high, bar_low, prev_bar_high, prev_bar_low,
+                        bar_date, equity
+                    )
+                    if accel_exit:
+                        equity = accel_exit
+                    else:
+                        # 检查进入2阶段
+                        entered_stage2 = self._check_enter_stage2(
+                            bar_close, bar_high, bar_low, ma5,
+                            prev_bar_high, prev_bar_low, prev2_bar_high, prev2_bar_low
+                        )
+
+                        if entered_stage2:
+                            self._calc_stage1_gain()
+                            if self.direction == "LONG":
+                                self.stage2_lowest = bar_low
+                                self.stage2_highest = self.stage1_highest
+                            else:
+                                self.stage2_highest = bar_high
+                                self.stage2_lowest = self.stage1_lowest
+                            self.state = "STAGE_2"
+                        else:
+                            # 尝试正突加仓
+                            equity = self._try_zheng_tu(
+                                bar_high, bar_low, bar_open,
+                                yest_high, yest_low, atr, bar_date, equity
+                            )
 
             elif self.state == "STAGE_2":
                 if self.direction == "LONG":
@@ -479,6 +574,9 @@ class DCBacktestEngine:
                         equity = self._close_all(bar_close, bar_date, equity)
                         self._reset_state()
                     elif bar_close > ma5:
+                        self.stage3_attempt_count = 0
+                        self.stage3_consolidation_count = 0
+                        self.rhythm_zheng_tu_count = 0
                         self.state = "STAGE_3"
                 else:
                     self.stage2_highest = max(self.stage2_highest, bar_high)
@@ -486,18 +584,61 @@ class DCBacktestEngine:
                         equity = self._close_all(bar_close, bar_date, equity)
                         self._reset_state()
                     elif bar_close < ma5:
+                        self.stage3_attempt_count = 0
+                        self.stage3_consolidation_count = 0
+                        self.rhythm_zheng_tu_count = 0
                         self.state = "STAGE_3"
 
             elif self.state == "STAGE_3":
-                equity = self._try_zheng_tu(bar_high, bar_low, bar_open,
-                                             yest_high, yest_low, atr, bar_date, equity)
-                # 跌回2阶段
-                if self.direction == "LONG" and bar_close < ma5:
-                    self.state = "STAGE_2"
-                elif self.direction == "SHORT" and bar_close > ma5:
-                    self.state = "STAGE_2"
-                # 123结构止盈
-                equity = self._check_123_exit(bar_close, bar_date, equity)
+                # DC假死复活检查
+                if not self._check_dc_death_and_revive(bar_close, bar_high, bar_low, ma5, bar_date, equity):
+                    pass
+                else:
+                    self.stage3_consolidation_count += 1
+
+                    # 按波幅定性决定操作
+                    if self.wave_type == "LONG_ONE":
+                        # 长一：不做反突，只做正突（最多2次）
+                        if self.stage3_attempt_count < self.stage3_long_max_attempts:
+                            equity = self._try_zheng_tu(
+                                bar_high, bar_low, bar_open,
+                                yest_high, yest_low, atr, bar_date, equity,
+                                is_stage3=True
+                            )
+                        else:
+                            self.state = "DORMANT"
+                    else:
+                        # 短一：可做3次，或等10天盘整后正突
+                        if self.stage3_attempt_count < self.stage3_short_max_attempts:
+                            equity = self._try_zheng_tu(
+                                bar_high, bar_low, bar_open,
+                                yest_high, yest_low, atr, bar_date, equity,
+                                is_stage3=True
+                            )
+                        elif self.stage3_consolidation_count >= self.stage3_consolidation_days:
+                            equity = self._try_zheng_tu(
+                                bar_high, bar_low, bar_open,
+                                yest_high, yest_low, atr, bar_date, equity,
+                                is_stage3=True
+                            )
+
+                    # 跌回2阶段
+                    if self.state == "STAGE_3":  # 未被其他逻辑改变
+                        if self.direction == "LONG" and bar_close < ma5:
+                            self.state = "STAGE_2"
+                        elif self.direction == "SHORT" and bar_close > ma5:
+                            self.state = "STAGE_2"
+
+                    # 123结构止盈
+                    if self.state == "STAGE_3":
+                        equity = self._check_123_exit(
+                            bar_close, bar_high, bar_low, bar_date, equity,
+                            prev_bar_low, prev_bar_high
+                        )
+
+            elif self.state == "DORMANT":
+                # 休眠状态：等待新D日
+                self._check_d(bar_close, bar_low, bar_high, atr, h10, l10)
 
             # 记录权益
             unrealized = self._calc_unrealized_pnl(bar_close)
@@ -506,6 +647,12 @@ class DCBacktestEngine:
             self.daily_pnl.append({"date": bar_date, "pnl": round(daily_change, 2)})
             self._record_equity(bar_date, cur_equity, bar_close)
             prev_equity = cur_equity
+
+            # 更新前日K线
+            prev2_bar_high = prev_bar_high
+            prev2_bar_low = prev_bar_low
+            prev_bar_high = bar_high
+            prev_bar_low = bar_low
 
         # 收尾：平掉剩余持仓
         if self.positions:
@@ -537,23 +684,36 @@ class DCBacktestEngine:
 
     # ---- C日检测 ----
     def _check_c(self, close, low, high, ma5, atr, bar_date, equity):
-        # 失效
+        # D日失效检查
         if self.direction == "LONG":
-            if close < ma5 or close <= self.d_low:
-                self.degraded_d_close = self.d_close
-                self.has_degraded_d = True
-                self.state = "WAITING_D"
-                return
-            if close >= self.d_close:
-                self._confirm_dc(close, atr, bar_date, equity)
+            close5 = close < ma5
+            break_d_extreme = close <= self.d_low
         else:
-            if close > ma5 or close >= self.d_high:
-                self.degraded_d_close = self.d_close
-                self.has_degraded_d = True
-                self.state = "WAITING_D"
-                return
-            if close <= self.d_close:
-                self._confirm_dc(close, atr, bar_date, equity)
+            close5 = close > ma5
+            break_d_extreme = close >= self.d_high
+
+        if close5 or break_d_extreme:
+            # D日失效 → 降级D
+            self.degraded_d_close = self.d_close
+            self.has_degraded_d = True
+            self.state = "WAITING_D"
+            # 【关键修复】失效后当天立即检查是否能形成新降级D日
+            if self.direction == "LONG":
+                new_breakout = close >= self.degraded_d_close
+            else:
+                new_breakout = close <= self.degraded_d_close
+            if new_breakout:
+                self._set_d(close, low, high, atr)
+            return
+
+        # C日确认
+        if self.direction == "LONG":
+            is_c = close >= self.d_close
+        else:
+            is_c = close <= self.d_close
+
+        if is_c:
+            self._confirm_dc(close, atr, bar_date, equity)
 
     def _confirm_dc(self, close, atr, bar_date, equity):
         self.c_close = close
@@ -561,6 +721,13 @@ class DCBacktestEngine:
         self.stage1_start = close
         self.stage1_highest = close
         self.stage1_lowest = close
+        self.dc_days_since_confirm = 0
+        self.max_range_in_trend = 0.0
+        self.consecutive_new_extremes = 0
+        self.is_post_close5_recovery = False
+        self.rhythm_zheng_tu_count = 0
+        self.rhythm_total_failures = 0
+
         # 首次进场
         volume = self._calc_volume(atr)
         if volume > 0:
@@ -574,6 +741,8 @@ class DCBacktestEngine:
                 "volume": volume,
                 "breakeven": False,
                 "entry_atr": self.d_atr,
+                "entry_date": bar_date,
+                "action": "BUY" if self.direction == "LONG" else "SHORT",
             })
             self.last_entry_price = close
             cost = close * volume * self.contract_multiplier * self.rate + self.slippage * volume
@@ -582,55 +751,197 @@ class DCBacktestEngine:
                 "price": close, "volume": volume, "cost": round(cost, 2)
             })
 
-    def _enter_stage2(self, bar_low, bar_high):
-        self._calc_stage1_gain()
+    # ---- DC假死复活 ----
+    def _check_dc_death_and_revive(self, close, high, low, ma5, bar_date, equity) -> bool:
+        """
+        DC假死复活机制。返回True=DC存活，False=DC死亡。
+        4天内收5 → 2天观察 → 突破收5 K线高点则复活
+        """
+        if self.dc_in_death_watch:
+            self.dc_death_countdown -= 1
+
+            # 恢复判定：收盘价 > 收5 K线高点（严格 >）
+            if self.direction == "LONG":
+                recovered = close > self.dc_death_bar_high
+            else:
+                recovered = close < self.dc_death_bar_low
+
+            if recovered:
+                self.dc_in_death_watch = False
+                self.dc_death_countdown = 0
+                self.is_post_close5_recovery = True
+                self.rhythm_zheng_tu_count = 0  # 收5恢复后重置节奏点
+                return True
+
+            if self.dc_death_countdown <= 0:
+                self.dc_in_death_watch = False
+                equity_new = self._close_all(close, bar_date, equity)
+                self._reset_state()
+                return False
+
+            return True
+
+        # 检查收5（4天内）
+        if self.dc_days_since_confirm <= self.dc_observe_days:
+            if self.direction == "LONG":
+                is_close5 = close < ma5
+            else:
+                is_close5 = close > ma5
+
+            if is_close5:
+                self.dc_in_death_watch = True
+                self.dc_death_countdown = self.dc_revive_days
+                self.dc_death_bar_high = high
+                self.dc_death_bar_low = low
+
+        return True
+
+    # ---- 进入2阶段检测 ----
+    def _check_enter_stage2(self, close, high, low, ma5,
+                            prev_high, prev_low, prev2_high, prev2_low) -> bool:
+        """进入2阶段条件：收盘跌破MA5 或 连续两日高低点下移"""
         if self.direction == "LONG":
-            self.stage2_lowest = bar_low
-            self.stage2_highest = self.stage1_highest
+            cond_close5 = close < ma5
         else:
-            self.stage2_highest = bar_high
-            self.stage2_lowest = self.stage1_lowest
-        self.state = "STAGE_2"
+            cond_close5 = close > ma5
+
+        if cond_close5:
+            return True
+
+        # 连续两日高低点变化
+        if prev_high > 0 and prev2_high > 0:
+            if self.direction == "LONG":
+                day_down_1 = (high < prev_high and low < prev_low)
+                day_down_2 = (prev_high < prev2_high and prev_low < prev2_low)
+            else:
+                day_down_1 = (high > prev_high and low > prev_low)
+                day_down_2 = (prev_high > prev2_high and prev_low > prev2_low)
+            if day_down_1 and day_down_2:
+                return True
+
+        return False
 
     def _calc_stage1_gain(self):
         if self.stage1_start <= 0:
             self.stage1_gain_pct = 0
+            self.wave_type = "SHORT_ONE"
             return
         if self.direction == "LONG":
             self.stage1_gain_pct = (self.stage1_highest - self.stage1_start) / self.stage1_start * 100
         else:
             self.stage1_gain_pct = (self.stage1_start - self.stage1_lowest) / self.stage1_start * 100
 
-    # ---- 正突进场 ----
-    def _try_zheng_tu(self, high, low, open_p, yest_high, yest_low, atr, bar_date, equity):
+        # 波幅定性
+        if self.stage1_gain_pct >= self.long_one_threshold:
+            self.wave_type = "LONG_ONE"
+        else:
+            self.wave_type = "SHORT_ONE"
+
+    # ---- 加速K线检测 ----
+    def _check_acceleration_candle(self, close, high, low,
+                                    prev_high, prev_low,
+                                    bar_date, equity):
+        """
+        加速K线止盈。返回更新后的equity如果触发，否则返回None。
+        条件：波幅>=10% + 连续创新极值 + 振幅最大 + 非收5后起跳K
+        """
         if not self.positions:
+            return None
+
+        bar_range = high - low
+
+        # 条件1：波幅
+        if self.stage1_start > 0:
+            if self.direction == "LONG":
+                gain_pct = (close - self.stage1_start) / self.stage1_start * 100
+            else:
+                gain_pct = (self.stage1_start - close) / self.stage1_start * 100
+        else:
+            gain_pct = 0
+
+        # 条件2：连续创新极值
+        if prev_high > 0:
+            if self.direction == "LONG":
+                new_extreme = high > prev_high
+            else:
+                new_extreme = low < prev_low
+            if new_extreme:
+                self.consecutive_new_extremes += 1
+            else:
+                self.consecutive_new_extremes = 0
+        else:
+            self.consecutive_new_extremes = 0
+
+        # 条件3：排除收5后起跳K线
+        is_post_close5 = self.is_post_close5_recovery
+        if is_post_close5:
+            self.is_post_close5_recovery = False
+            self.max_range_in_trend = max(self.max_range_in_trend, bar_range)
+            return None
+
+        # 条件4：振幅最大
+        is_largest_range = bar_range > self.max_range_in_trend if self.max_range_in_trend > 0 else False
+
+        # 更新趋势最大振幅
+        self.max_range_in_trend = max(self.max_range_in_trend, bar_range)
+
+        # 综合判定
+        is_accel = (
+            gain_pct >= self.accel_k_min_gain
+            and self.consecutive_new_extremes >= 2
+            and is_largest_range
+            and not is_post_close5
+        )
+
+        if is_accel:
+            equity = self._close_all(close, bar_date, equity)
+            self._reset_state()
+            return equity
+
+        return None
+
+    # ---- 正突进场 ----
+    def _try_zheng_tu(self, high, low, open_p, yest_high, yest_low, atr,
+                       bar_date, equity, is_stage3=False):
+        if not self.positions:
+            return equity
+        # 节奏点控制
+        if self.rhythm_zheng_tu_count >= 2:
             return equity
         if self.direction == "LONG":
             if high >= yest_high:
                 trigger = max(open_p, yest_high) if open_p > yest_high else yest_high
-                return self._exec_zheng_tu(trigger, atr, bar_date, equity)
+                return self._exec_zheng_tu(trigger, atr, bar_date, equity, is_stage3)
         else:
             if low <= yest_low:
                 trigger = min(open_p, yest_low) if open_p < yest_low else yest_low
-                return self._exec_zheng_tu(trigger, atr, bar_date, equity)
+                return self._exec_zheng_tu(trigger, atr, bar_date, equity, is_stage3)
         return equity
 
-    def _exec_zheng_tu(self, trigger, atr, bar_date, equity):
+    def _exec_zheng_tu(self, trigger, atr, bar_date, equity, is_stage3=False):
         if self.last_entry_price <= 0:
             return equity
+
+        # 间距检查
         if self.direction == "LONG":
             dist = trigger - self.last_entry_price
-            adv = trigger - self.last_entry_price
         else:
             dist = self.last_entry_price - trigger
-            adv = self.last_entry_price - trigger
 
         if dist < atr * self.add_position_min_atr:
             return equity
+
+        # 0.2ATR优势检查
+        if self.direction == "LONG":
+            adv = trigger - self.last_entry_price
+        else:
+            adv = self.last_entry_price - trigger
+
         if adv < atr * self.zheng_tu_advantage_atr:
             return equity
 
-        volume = self._calc_volume(atr)
+        # 失败减仓
+        volume = self._calc_volume_with_reduction(atr)
         if volume <= 0:
             return equity
 
@@ -651,6 +962,11 @@ class DCBacktestEngine:
             "date": bar_date, "action": "ADD_LONG" if self.direction == "LONG" else "ADD_SHORT",
             "price": trigger, "volume": volume, "cost": round(cost, 2)
         })
+
+        self.rhythm_zheng_tu_count += 1
+        if is_stage3:
+            self.stage3_attempt_count += 1
+
         return equity
 
     # ---- 止损 ----
@@ -670,6 +986,7 @@ class DCBacktestEngine:
                     })
                     self._record_trade_pair(pos, exit_p, bar_date, "STOP_LOSS", pnl - cost)
                     to_remove.append(idx)
+                    self.rhythm_total_failures += 1
             else:
                 if high >= pos["stop_price"]:
                     exit_p = pos["stop_price"]
@@ -683,8 +1000,12 @@ class DCBacktestEngine:
                     })
                     self._record_trade_pair(pos, exit_p, bar_date, "STOP_LOSS", pnl - cost)
                     to_remove.append(idx)
+                    self.rhythm_total_failures += 1
         for idx in reversed(to_remove):
             self.positions.pop(idx)
+        # 全部持仓被止损清空后，重置状态机回到WAITING_D
+        if to_remove and not self.positions:
+            self._reset_state()
         return equity
 
     def _check_breakeven(self, close, atr):
@@ -710,7 +1031,6 @@ class DCBacktestEngine:
             profit_pct = (exit_price - entry_price) / entry_price * 100 if entry_price > 0 else 0
         else:
             profit_pct = (entry_price - exit_price) / entry_price * 100 if entry_price > 0 else 0
-        # 计算持仓天数
         holding_days = 0
         try:
             from datetime import datetime as dt
@@ -734,27 +1054,56 @@ class DCBacktestEngine:
             "holding_days": holding_days,
         })
 
-    # ---- 123结构止盈 ----
-    def _check_123_exit(self, close, bar_date, equity):
+    # ---- 123结构止盈（4档） ----
+    def _check_123_exit(self, close, high, low, bar_date, equity,
+                         prev_low=0, prev_high=0):
         if not self.positions:
             return equity
         gain = self.stage1_gain_pct
-        if gain < 10:
+
+        if gain < self.profit_tier_1:
+            # 档1（<10%）：跌破2阶段低点/高点
             if self.direction == "LONG" and close < self.stage2_lowest:
                 equity = self._close_all(close, bar_date, equity)
                 self._reset_state()
             elif self.direction == "SHORT" and close > self.stage2_highest:
                 equity = self._close_all(close, bar_date, equity)
                 self._reset_state()
-        elif gain >= 30:
+
+        elif gain < self.profit_tier_2:
+            # 档2（10-20%）：跌破前日低点/高点
+            if prev_low > 0 and self.direction == "LONG" and close < prev_low:
+                equity = self._close_all(close, bar_date, equity)
+                self._reset_state()
+            elif prev_high > 0 and self.direction == "SHORT" and close > prev_high:
+                equity = self._close_all(close, bar_date, equity)
+                self._reset_state()
+
+        elif gain < self.profit_tier_3:
+            # 档3（20-30%）：尝试次数用完直接平仓
+            max_attempts = (self.stage3_long_max_attempts
+                           if self.wave_type == "LONG_ONE"
+                           else self.stage3_short_max_attempts)
+            if self.stage3_attempt_count >= max_attempts:
+                equity = self._close_all(close, bar_date, equity)
+                self._reset_state()
+
+        else:
+            # 档4（>=30%）：考虑出场
             equity = self._close_all(close, bar_date, equity)
             self._reset_state()
+
         return equity
 
     # ---- 辅助 ----
     def _calc_volume(self, atr):
+        """标准仓位计算"""
         if atr <= 0:
             return 0
+        # 股指特判
+        symbol = self.vt_symbol.upper()
+        if any(idx in symbol for idx in ["IF", "IC", "IM", "IH"]):
+            return 1
         stop_dist = atr * self.initial_stop_atr
         if stop_dist <= 0:
             return 0
@@ -764,6 +1113,16 @@ class DCBacktestEngine:
             return 0
         vol = int(risk / per_lot)
         return vol if vol >= 1 else 0
+
+    def _calc_volume_with_reduction(self, atr):
+        """带失败减仓的仓位计算"""
+        base_volume = self._calc_volume(atr)
+        if self.rhythm_total_failures == 0:
+            return base_volume
+        elif self.rhythm_total_failures == 1:
+            return max(1, int(base_volume * 0.7)) if base_volume > 0 else 0
+        else:
+            return max(1, int(base_volume * 0.5)) if base_volume > 0 else 0
 
     def _close_all(self, price, bar_date, equity):
         total_pnl = 0
@@ -808,12 +1167,25 @@ class DCBacktestEngine:
         self.c_close = 0.0
         self.has_degraded_d = False
         self.degraded_d_close = 0.0
+        self.dc_days_since_confirm = 0
+        self.dc_in_death_watch = False
+        self.dc_death_countdown = 0
+        self.dc_death_bar_high = 0.0
+        self.dc_death_bar_low = 0.0
         self.stage1_start = 0.0
         self.stage1_highest = 0.0
         self.stage1_lowest = 999999.0
         self.stage1_gain_pct = 0.0
+        self.wave_type = "UNKNOWN"
         self.stage2_lowest = 0.0
         self.stage2_highest = 999999.0
+        self.stage3_attempt_count = 0
+        self.stage3_consolidation_count = 0
+        self.max_range_in_trend = 0.0
+        self.consecutive_new_extremes = 0
+        self.is_post_close5_recovery = False
+        self.rhythm_zheng_tu_count = 0
+        self.rhythm_total_failures = 0
 
     def _record_equity(self, bar_date, equity, close):
         self.equity_curve.append({
@@ -949,6 +1321,9 @@ def save_to_dashboard_db(symbol: str, config: dict, result: dict, df: pd.DataFra
     params = json.dumps({
         "ma_window": 40, "breakout_window": 10, "atr_window": 14,
         "initial_stop_atr": 0.7, "breakeven_trigger_atr": 1.5,
+        "long_one_threshold": 15.0, "dc_observe_days": 4,
+        "dc_revive_days": 2, "accel_k_min_gain": 10.0,
+        "profit_tiers": [10, 20, 30],
         "contract_multiplier": config["contract_multiplier"],
     })
 
@@ -1086,6 +1461,7 @@ def run_yearly_backtest(year: int, md: MarketData, skip_existing: bool = False):
             rate=config["rate"],
             slippage=config["slippage"],
             price_tick=config["price_tick"],
+            vt_symbol=ts_code,
         )
 
         result = engine.run(df)
@@ -1215,6 +1591,7 @@ def main():
                 rate=config["rate"],
                 slippage=config["slippage"],
                 price_tick=config["price_tick"],
+                vt_symbol=ts_code,
             )
             result = engine.run(df)
             print(f"  最终资金: {result['final_capital']:,.2f}")

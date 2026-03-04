@@ -1132,6 +1132,13 @@ class DCEzMoneySniperStrategy(CtaTemplate):
         for i in sorted(units_to_remove, reverse=True):
             self._position_units.pop(i)
 
+        # 全部持仓被止损清空后，重置状态机回到WAITING_D
+        if units_to_remove and not self._position_units:
+            self.write_log("[止损清空] 全部持仓止损出场，重置状态机")
+            self._reset_all()
+            self._transition_to(StrategyState.WAITING_D)
+            return
+
         # 结构止盈
         if self._position_units:
             self._check_structural_take_profit(bar)

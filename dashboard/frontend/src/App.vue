@@ -2,7 +2,7 @@
   <div id="app">
     <header class="app-header">
       <div class="header-content">
-        <h1>🚀 PatrickQuant 交易系统</h1>
+        <h1>🚀 TradingSystem 交易系统</h1>
         <p>实时监控面板 | 量化策略管理系统</p>
       </div>
       <div class="header-actions">
@@ -93,7 +93,7 @@
     </main>
 
     <footer class="app-footer">
-      <p>PatrickQuant Dashboard v1.0 | Vue3 + TypeScript</p>
+      <p>TradingSystem Dashboard v1.0 | Vue3 + TypeScript</p>
     </footer>
   </div>
 </template>
@@ -133,7 +133,6 @@ const trades = computed(() => store.trades)
 const positions = computed(() => store.positions)
 const backtestResults = computed(() => store.backtestResults)
 const selectedBacktest = computed(() => store.selectedBacktest)
-
 // 方法
 const handleRefresh = async () => {
   await store.refreshAll()

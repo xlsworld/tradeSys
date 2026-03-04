@@ -6,7 +6,7 @@ import type {
   PositionsResponse,
   EquityPoint,
   DailyPnl,
-  BacktestResult 
+  BacktestResult
 } from '@/types'
 
 // 简单的 axios 实例

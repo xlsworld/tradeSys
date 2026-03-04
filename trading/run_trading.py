@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-PatrickQuant 交易引擎主程序
+TradingSystem 交易引擎主程序
 无界面运行 CTA 策略
 """
 
@@ -155,7 +155,7 @@ def run_parent() -> None:
     父进程：守护进程，控制交易时间段
     """
     print("=" * 50)
-    print("PatrickQuant 交易引擎守护进程")
+    print("TradingSystem 交易引擎守护进程")
     print("=" * 50)
     
     child_process = None

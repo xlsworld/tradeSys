@@ -141,7 +141,7 @@ notifier = NotificationManager()
 
 if __name__ == "__main__":
     # 测试通知
-    notifier.info("系统启动", "PatrickQuant 交易系统已启动")
+    notifier.info("系统启动", "TradingSystem 交易系统已启动")
     notifier.trade("rb2505", "LONG", "OPEN", 3500.0, 1)
     notifier.trade("rb2505", "LONG", "CLOSE", 3550.0, 1, 500.0)
     notifier.warning("保证金不足", "当前保证金使用率超过80%")
