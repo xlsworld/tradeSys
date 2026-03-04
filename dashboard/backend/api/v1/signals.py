@@ -1,9 +1,12 @@
 """
 交易信号扫描 API
 基于 DC EZ Money Sniper 策略状态机，从前往后逐根K线扫描，输出当前信号状态
+月线趋势过滤：仅扫描月线出趋势的品种（月线D日 + MA40条件）
 """
 
 import sys
+import time
+import json
 import numpy as np
 import pandas as pd
 from pathlib import Path
@@ -62,6 +65,168 @@ INITIAL_STOP_ATR = 0.7
 RISK_PER_TRADE = 0.01
 CAPITAL = 1000000.0
 MAX_STOP_LOSS_PER_LOT = 5000
+
+# 月线趋势参数
+MONTHLY_MA_WINDOW = 40
+MONTHLY_BREAKOUT_WINDOW = 10
+# 月线趋势所需历史日线数据年数（至少4年以获取足够月线）
+MONTHLY_DATA_YEARS = 5
+
+# ==================== 月线趋势缓存 ====================
+# 缓存文件路径（dashboard/backend 下）
+_MONTHLY_CACHE_FILE = Path(__file__).parent.parent.parent / "monthly_trend_cache.json"
+# 内存缓存：{symbol: {"active": bool, "direction": str, "date": str}}
+_monthly_trend_cache: Dict = {"data": {}, "ts": 0, "ttl": 86400}  # 24小时缓存
+
+
+def _resample_daily_to_monthly(df: pd.DataFrame) -> pd.DataFrame:
+    """将日线数据聚合为月线数据"""
+    df = df.copy()
+    df['trade_date_dt'] = pd.to_datetime(df['trade_date'].astype(str))
+    df['year_month'] = df['trade_date_dt'].dt.to_period('M')
+
+    monthly = df.groupby('year_month').agg({
+        'open': 'first',
+        'high': 'max',
+        'low': 'min',
+        'close': 'last',
+        'trade_date': 'last',
+    }).reset_index()
+
+    monthly = monthly.sort_values('trade_date').reset_index(drop=True)
+    return monthly
+
+
+def _check_monthly_trend(monthly_df: pd.DataFrame,
+                         ma_window: int = 40, breakout_window: int = 10) -> Dict:
+    """
+    检查月线是否出趋势（同时检查做多和做空方向）：
+    - 做多趋势：最新月收盘 >= 过去N月最高价 且 收盘 > MA40
+    - 做空趋势：最新月收盘 <= 过去N月最低价 且 收盘 < MA40
+
+    返回: {"active": bool, "direction": "LONG"/"SHORT"/None}
+    """
+    if monthly_df.empty or len(monthly_df) < 3:
+        return {"active": False, "direction": None}
+
+    closes = monthly_df['close'].values.astype(float)
+    highs = monthly_df['high'].values.astype(float)
+    lows = monthly_df['low'].values.astype(float)
+
+    actual_ma = min(ma_window, len(closes) - 1)
+    if actual_ma < 5:
+        return {"active": False, "direction": None}
+
+    ma40_val = np.mean(closes[-actual_ma - 1:-1])  # 不含当月
+    last_close = closes[-1]
+
+    actual_bo = min(breakout_window, len(highs) - 1)
+    if actual_bo < 2:
+        return {"active": False, "direction": None}
+
+    # 做多趋势
+    h_n = np.max(highs[-actual_bo - 1:-1])
+    long_trend = (last_close >= h_n) and (last_close > ma40_val)
+
+    # 做空趋势
+    l_n = np.min(lows[-actual_bo - 1:-1])
+    short_trend = (last_close <= l_n) and (last_close < ma40_val)
+
+    if long_trend:
+        return {"active": True, "direction": "LONG"}
+    elif short_trend:
+        return {"active": True, "direction": "SHORT"}
+    else:
+        return {"active": False, "direction": None}
+
+
+def _load_monthly_cache() -> Dict:
+    """从文件加载月线趋势缓存"""
+    if _MONTHLY_CACHE_FILE.exists():
+        try:
+            with open(_MONTHLY_CACHE_FILE, 'r') as f:
+                cache = json.load(f)
+            # 检查缓存是否在同一天生成
+            cache_date = cache.get("date", "")
+            today = datetime.now().strftime("%Y-%m-%d")
+            if cache_date == today:
+                return cache
+        except Exception:
+            pass
+    return {}
+
+
+def _save_monthly_cache(data: Dict):
+    """保存月线趋势缓存到文件"""
+    cache = {
+        "date": datetime.now().strftime("%Y-%m-%d"),
+        "update_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "symbols": data,
+    }
+    try:
+        with open(_MONTHLY_CACHE_FILE, 'w') as f:
+            json.dump(cache, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print(f"[月线缓存] 保存失败: {e}")
+
+
+def _get_monthly_trend_symbols(md: MarketData) -> Dict[str, Dict]:
+    """
+    获取所有月线出趋势的品种。
+    优先使用当日文件缓存，否则重新计算并保存。
+
+    返回: {symbol: {"active": True, "direction": "LONG"/"SHORT"}}
+    """
+    now = time.time()
+
+    # 优先使用内存缓存
+    if _monthly_trend_cache["data"] and (now - _monthly_trend_cache["ts"]) < _monthly_trend_cache["ttl"]:
+        return _monthly_trend_cache["data"]
+
+    # 尝试文件缓存
+    file_cache = _load_monthly_cache()
+    if file_cache and "symbols" in file_cache:
+        _monthly_trend_cache["data"] = file_cache["symbols"]
+        _monthly_trend_cache["ts"] = now
+        print(f"[月线趋势] 从缓存加载，{len(file_cache['symbols'])} 个品种有趋势")
+        return file_cache["symbols"]
+
+    # 重新计算
+    print("[月线趋势] 开始计算所有品种月线趋势...")
+    end_date = datetime.now().strftime("%Y%m%d")
+    start_date = (datetime.now() - timedelta(days=365 * MONTHLY_DATA_YEARS)).strftime("%Y%m%d")
+
+    trend_symbols = {}
+    for symbol, cfg in SYMBOL_CONFIG.items():
+        ts_code = cfg["ts_code_fmt"]
+        try:
+            df = md.get_daily(ts_code, start=start_date, end=end_date)
+            if df is None or len(df) < 60:
+                continue
+
+            if "trade_date" in df.columns:
+                df = df.sort_values("trade_date").reset_index(drop=True)
+
+            monthly_df = _resample_daily_to_monthly(df)
+            result = _check_monthly_trend(monthly_df, MONTHLY_MA_WINDOW, MONTHLY_BREAKOUT_WINDOW)
+
+            if result["active"]:
+                trend_symbols[symbol] = result
+                print(f"  {symbol}({cfg['name']}): 月线{result['direction']}趋势")
+        except Exception as e:
+            print(f"  {symbol}: 月线检测异常 - {e}")
+            continue
+
+    # 保存缓存
+    _monthly_trend_cache["data"] = trend_symbols
+    _monthly_trend_cache["ts"] = now
+    _save_monthly_cache(trend_symbols)
+
+    active_count = len(trend_symbols)
+    total_count = len(SYMBOL_CONFIG)
+    print(f"[月线趋势] 计算完成：{active_count}/{total_count} 个品种出趋势")
+
+    return trend_symbols
 
 
 # ==================== 状态机 ====================
@@ -457,7 +622,49 @@ async def scan_signals():
 
 @router.post("/refresh")
 async def refresh_signals():
-    """强制刷新信号缓存"""
+    """强制刷新信号缓存（含月线趋势重新计算）"""
     _signal_cache["data"] = []
     _signal_cache["ts"] = 0
+    _monthly_trend_cache["data"] = {}
+    _monthly_trend_cache["ts"] = 0
+    # 删除文件缓存以强制重算
+    if _MONTHLY_CACHE_FILE.exists():
+        _MONTHLY_CACHE_FILE.unlink()
     return await scan_signals()
+
+
+@router.get("/monthly-trend")
+async def get_monthly_trend():
+    """
+    获取所有品种的月线趋势状态
+    返回哪些品种当前月线出趋势
+    """
+    md = MarketData(source="tinyshare")
+    trend_symbols = _get_monthly_trend_symbols(md)
+
+    result = []
+    for symbol, cfg in SYMBOL_CONFIG.items():
+        trend_info = trend_symbols.get(symbol, {"active": False, "direction": None})
+        result.append({
+            "symbol": symbol,
+            "name": cfg["name"],
+            "exchange": cfg["exchange"],
+            "monthly_trend": trend_info["active"],
+            "direction": trend_info.get("direction"),
+        })
+
+    # 有趋势的排前面
+    result.sort(key=lambda x: (not x["monthly_trend"], x["symbol"]))
+
+    active_count = sum(1 for r in result if r["monthly_trend"])
+
+    return {
+        "code": 200,
+        "message": "success",
+        "data": {
+            "symbols": result,
+            "total": len(result),
+            "active_count": active_count,
+            "update_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+    }

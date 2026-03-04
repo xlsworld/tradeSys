@@ -120,6 +120,8 @@ class DCEzMoneySniperStrategy(CtaTemplate):
     ma5_window = 5
     breakout_window = 10
     atr_window = 14
+    boll_window = 10          # 布林带周期
+    boll_std = 1.0            # 布林带标准差倍数
     risk_per_trade = 0.01
     initial_stop_atr = 0.7
     breakeven_trigger_atr = 1.5
@@ -144,6 +146,8 @@ class DCEzMoneySniperStrategy(CtaTemplate):
     ma40_value = 0.0
     ma5_value = 0.0
     atr_value = 0.0
+    boll_top = 0.0
+    boll_bot = 0.0
     highest_10 = 0.0
     lowest_10 = 0.0
 
@@ -210,6 +214,7 @@ class DCEzMoneySniperStrategy(CtaTemplate):
 
     parameters = [
         "ma_window", "ma5_window", "breakout_window", "atr_window",
+        "boll_window", "boll_std",
         "risk_per_trade", "initial_stop_atr", "breakeven_trigger_atr",
         "add_position_min_atr", "zheng_tu_advantage_atr",
         "long_one_threshold", "dc_observe_days", "dc_revive_days",
@@ -219,7 +224,8 @@ class DCEzMoneySniperStrategy(CtaTemplate):
         "max_rhythm_attempts", "capital", "contract_multiplier", "fixed_size",
     ]
     variables = [
-        "ma40_value", "ma5_value", "atr_value", "highest_10", "lowest_10",
+        "ma40_value", "ma5_value", "atr_value", "boll_top", "boll_bot",
+        "highest_10", "lowest_10",
         "state_str", "direction_str",
         "d_close", "d_low", "d_high", "d_atr",
         "degraded_d_close", "has_degraded_d",
@@ -416,6 +422,14 @@ class DCEzMoneySniperStrategy(CtaTemplate):
         self.ma40_value = self.am_daily.sma(self.ma_window, array=False)
         self.ma5_value = self.am_daily.sma(self.ma5_window, array=False)
         self.atr_value = self.am_daily.atr(self.atr_window, array=False)
+
+        # 布林带（BLN=10, BLP=1）
+        if len(self.am_daily.close) >= self.boll_window:
+            boll_close = self.am_daily.close[-self.boll_window:]
+            boll_mid = boll_close.mean()
+            boll_std_val = boll_close.std(ddof=0)
+            self.boll_top = boll_mid + self.boll_std * boll_std_val
+            self.boll_bot = boll_mid - self.boll_std * boll_std_val
 
         # 边界 #18：ATR异常不交易
         if self.atr_value <= 0:
@@ -705,15 +719,15 @@ class DCEzMoneySniperStrategy(CtaTemplate):
     def _check_enter_stage2(self, bar: BarData) -> bool:
         """
         进入2阶段条件：
-        1. 收盘跌破MA5（边界 #20：标准B）
+        1. K线低点碰到布林带下轨BOT（做多） / K线高点碰到布林带上轨TOP（做空）
         2. 连续两日高低点下移（做多）/上移（做空）
         """
         if self._direction == Direction.LONG:
-            cond_close5 = bar.close_price < self.ma5_value
+            cond_touch_band = bar.low_price <= self.boll_bot
         else:
-            cond_close5 = bar.close_price > self.ma5_value
+            cond_touch_band = bar.high_price >= self.boll_top
 
-        if cond_close5:
+        if cond_touch_band:
             return True
 
         # 连续两日高低点变化
@@ -815,14 +829,14 @@ class DCEzMoneySniperStrategy(CtaTemplate):
         else:
             self._handle_stage_3_short_one(bar)
 
-        # 跌回2阶段
+        # 跌回2阶段：K线低点碰到BOT（做多） / K线高点碰到TOP（做空）
         if self._direction == Direction.LONG:
-            fell_back = bar.close_price < self.ma5_value
+            fell_back = bar.low_price <= self.boll_bot
         else:
-            fell_back = bar.close_price > self.ma5_value
+            fell_back = bar.high_price >= self.boll_top
 
         if fell_back:
-            self.write_log("[3阶段回落] 再次跌破MA5")
+            self.write_log("[3阶段回落] K线触及布林带边界")
             self._transition_to(StrategyState.STAGE_2)
 
         # 123结构止盈

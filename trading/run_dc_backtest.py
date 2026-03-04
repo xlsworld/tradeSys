@@ -13,6 +13,8 @@ DC EZ Money Sniper 策略回测脚本
 - 波幅定性（长一>=15% / 短一<15%）影响3阶段操作
 - 失败减仓（100%/70%/50%）
 - 节奏点控制（反突≤1次、正突≤2次）
+- 月线趋势过滤：仅在月线出D日且MA40之上的品种上交易
+- 保证金水平控制：总保证金占比不超过80%
 """
 
 import sys
@@ -43,6 +45,7 @@ SYMBOL_CONFIG = {
         "price_tick": 0.5,
         "rate": 0.0001,
         "slippage": 0.5,
+        "margin_rate": 0.15,
     },
     "I": {
         "name": "铁矿石",
@@ -52,6 +55,7 @@ SYMBOL_CONFIG = {
         "price_tick": 0.5,
         "rate": 0.0001,
         "slippage": 0.5,
+        "margin_rate": 0.15,
     },
     "P": {
         "name": "棕榈油",
@@ -61,6 +65,7 @@ SYMBOL_CONFIG = {
         "price_tick": 2,
         "rate": 2.5 / 100000,
         "slippage": 2,
+        "margin_rate": 0.10,
     },
     "Y": {
         "name": "豆油",
@@ -70,6 +75,7 @@ SYMBOL_CONFIG = {
         "price_tick": 2,
         "rate": 2.5 / 100000,
         "slippage": 2,
+        "margin_rate": 0.10,
     },
     "EB": {
         "name": "苯乙烯",
@@ -79,6 +85,7 @@ SYMBOL_CONFIG = {
         "price_tick": 1,
         "rate": 3 / 100000,
         "slippage": 1,
+        "margin_rate": 0.12,
     },
     "M": {
         "name": "豆粕",
@@ -88,6 +95,7 @@ SYMBOL_CONFIG = {
         "price_tick": 1,
         "rate": 1.5 / 100000,
         "slippage": 1,
+        "margin_rate": 0.10,
     },
     "A": {
         "name": "豆一",
@@ -97,6 +105,7 @@ SYMBOL_CONFIG = {
         "price_tick": 1,
         "rate": 2 / 100000,
         "slippage": 1,
+        "margin_rate": 0.10,
     },
     # ---- 上海期货交易所 (SHFE) ----
     "HC": {
@@ -107,6 +116,7 @@ SYMBOL_CONFIG = {
         "price_tick": 1,
         "rate": 0.0001,
         "slippage": 1,
+        "margin_rate": 0.10,
     },
     "RU": {
         "name": "橡胶",
@@ -116,6 +126,7 @@ SYMBOL_CONFIG = {
         "price_tick": 5,
         "rate": 0.000045,
         "slippage": 5,
+        "margin_rate": 0.12,
     },
     "SP": {
         "name": "纸浆",
@@ -125,6 +136,7 @@ SYMBOL_CONFIG = {
         "price_tick": 2,
         "rate": 0.0001,
         "slippage": 2,
+        "margin_rate": 0.10,
     },
     "SS": {
         "name": "不锈钢",
@@ -134,6 +146,7 @@ SYMBOL_CONFIG = {
         "price_tick": 5,
         "rate": 0.0001,
         "slippage": 5,
+        "margin_rate": 0.10,
     },
     "AL": {
         "name": "沪铝",
@@ -143,6 +156,7 @@ SYMBOL_CONFIG = {
         "price_tick": 5,
         "rate": 3 / 100000,
         "slippage": 5,
+        "margin_rate": 0.12,
     },
     "ZN": {
         "name": "沪锌",
@@ -152,6 +166,7 @@ SYMBOL_CONFIG = {
         "price_tick": 5,
         "rate": 3 / 100000,
         "slippage": 5,
+        "margin_rate": 0.12,
     },
     "SN": {
         "name": "沪锡",
@@ -161,6 +176,7 @@ SYMBOL_CONFIG = {
         "price_tick": 10,
         "rate": 3 / 100000,
         "slippage": 10,
+        "margin_rate": 0.15,
     },
     "CU": {
         "name": "沪铜",
@@ -170,6 +186,7 @@ SYMBOL_CONFIG = {
         "price_tick": 10,
         "rate": 0.00005,
         "slippage": 10,
+        "margin_rate": 0.12,
     },
     "AU": {
         "name": "沪金",
@@ -179,6 +196,7 @@ SYMBOL_CONFIG = {
         "price_tick": 0.02,
         "rate": 0.00005,
         "slippage": 0.02,
+        "margin_rate": 0.10,
     },
     "AO": {
         "name": "氧化铝",
@@ -188,6 +206,7 @@ SYMBOL_CONFIG = {
         "price_tick": 1,
         "rate": 0.0001,
         "slippage": 1,
+        "margin_rate": 0.12,
     },
     # ---- 郑州商品交易所 (ZCE) ----
     "OI": {
@@ -198,6 +217,7 @@ SYMBOL_CONFIG = {
         "price_tick": 1,
         "rate": 2 / 100000,
         "slippage": 1,
+        "margin_rate": 0.10,
     },
     "SR": {
         "name": "白糖",
@@ -207,6 +227,7 @@ SYMBOL_CONFIG = {
         "price_tick": 1,
         "rate": 3 / 100000,
         "slippage": 1,
+        "margin_rate": 0.10,
     },
     "TA": {
         "name": "PTA",
@@ -216,6 +237,7 @@ SYMBOL_CONFIG = {
         "price_tick": 2,
         "rate": 3 / 100000,
         "slippage": 2,
+        "margin_rate": 0.10,
     },
     "SA": {
         "name": "纯碱",
@@ -225,6 +247,7 @@ SYMBOL_CONFIG = {
         "price_tick": 1,
         "rate": 0.0001,
         "slippage": 1,
+        "margin_rate": 0.10,
     },
     "SH": {
         "name": "烧碱",
@@ -234,6 +257,7 @@ SYMBOL_CONFIG = {
         "price_tick": 1,
         "rate": 0.0001,
         "slippage": 1,
+        "margin_rate": 0.10,
     },
     "RM": {
         "name": "菜粕",
@@ -243,6 +267,7 @@ SYMBOL_CONFIG = {
         "price_tick": 1,
         "rate": 1.5 / 100000,
         "slippage": 1,
+        "margin_rate": 0.10,
     },
     "CF": {
         "name": "棉花",
@@ -252,6 +277,7 @@ SYMBOL_CONFIG = {
         "price_tick": 5,
         "rate": 4.3 / 100000,
         "slippage": 5,
+        "margin_rate": 0.10,
     },
     "AP": {
         "name": "苹果",
@@ -261,6 +287,7 @@ SYMBOL_CONFIG = {
         "price_tick": 1,
         "rate": 5 / 100000,
         "slippage": 1,
+        "margin_rate": 0.10,
     },
     # ---- 中国金融期货交易所 (CFFEX) ----
     "TL": {
@@ -271,6 +298,7 @@ SYMBOL_CONFIG = {
         "price_tick": 0.01,
         "rate": 3 / 1000000,
         "slippage": 0.01,
+        "margin_rate": 0.03,
     },
     "IH": {
         "name": "上证50",
@@ -280,6 +308,7 @@ SYMBOL_CONFIG = {
         "price_tick": 0.2,
         "rate": 0.000023,
         "slippage": 0.2,
+        "margin_rate": 0.15,
     },
     "IC": {
         "name": "中证500",
@@ -289,6 +318,7 @@ SYMBOL_CONFIG = {
         "price_tick": 0.2,
         "rate": 0.000023,
         "slippage": 0.2,
+        "margin_rate": 0.15,
     },
     "IM": {
         "name": "中证1000",
@@ -298,6 +328,7 @@ SYMBOL_CONFIG = {
         "price_tick": 0.2,
         "rate": 0.000023,
         "slippage": 0.2,
+        "margin_rate": 0.15,
     },
     # ---- 广州期货交易所 (GFEX) ----
     "LC": {
@@ -308,8 +339,118 @@ SYMBOL_CONFIG = {
         "price_tick": 50,
         "rate": 0.0001,
         "slippage": 50,
+        "margin_rate": 0.14,
     },
 }
+
+
+# ==================== 月线趋势过滤 ====================
+
+def resample_daily_to_monthly(df: pd.DataFrame) -> pd.DataFrame:
+    """将日线数据聚合为月线数据"""
+    df = df.copy()
+    df['trade_date_dt'] = pd.to_datetime(df['trade_date'].astype(str))
+    df['year_month'] = df['trade_date_dt'].dt.to_period('M')
+
+    monthly = df.groupby('year_month').agg({
+        'open': 'first',
+        'high': 'max',
+        'low': 'min',
+        'close': 'last',
+        'trade_date': 'last',
+    }).reset_index()
+
+    monthly = monthly.sort_values('trade_date').reset_index(drop=True)
+    return monthly
+
+
+def check_monthly_trend(monthly_df: pd.DataFrame, direction: str = "LONG",
+                        ma_window: int = 40, breakout_window: int = 10) -> bool:
+    """
+    检查月线是否出趋势：
+    1. 月线出D日：最新月收盘价 >= 过去N月最高价（做多）
+    2. 月线在MA40之上（做多）/ MA40之下（做空）
+
+    注意：月线MA40需要至少40个月数据，如果不足则使用可用数据计算MA
+    """
+    if monthly_df.empty or len(monthly_df) < 3:
+        return False
+
+    closes = monthly_df['close'].values.astype(float)
+    highs = monthly_df['high'].values.astype(float)
+    lows = monthly_df['low'].values.astype(float)
+
+    # MA40（月线），如果数据不足40个月则用全部可用数据
+    actual_ma_window = min(ma_window, len(closes) - 1)
+    if actual_ma_window < 5:
+        return False
+    ma40 = np.mean(closes[-actual_ma_window - 1:-1])  # 不含当月
+
+    last_close = closes[-1]
+
+    # 10月最高/最低（不含当月）
+    actual_breakout = min(breakout_window, len(highs) - 1)
+    if actual_breakout < 2:
+        return False
+
+    if direction == "LONG":
+        h_n = np.max(highs[-actual_breakout - 1:-1])
+        is_d_day = last_close >= h_n
+        is_above_ma = last_close > ma40
+        return is_d_day and is_above_ma
+    else:
+        l_n = np.min(lows[-actual_breakout - 1:-1])
+        is_d_day = last_close <= l_n
+        is_below_ma = last_close < ma40
+        return is_d_day and is_below_ma
+
+
+def get_monthly_trend_symbols(md, symbols_config: dict,
+                              check_date: str,
+                              lookback_months: int = 60) -> dict:
+    """
+    扫描所有品种，返回月线出趋势的品种及方向。
+    返回: {symbol: {"direction": "LONG"/"SHORT", "name": ...}, ...}
+
+    check_date: 检查日期(YYYYMMDD)，会获取之前 lookback_months 个月的数据
+    """
+    from datetime import datetime as dt
+
+    check_dt = dt.strptime(str(check_date)[:8], "%Y%m%d")
+    # 往前取足够多的月数据用于计算月线MA40
+    start_dt = check_dt - timedelta(days=lookback_months * 31)
+    start_str = start_dt.strftime("%Y%m%d")
+
+    trend_symbols = {}
+
+    for symbol, config in symbols_config.items():
+        ts_code = config["ts_code_fmt"]
+        try:
+            df = md.get_daily(ts_code, start=start_str, end=check_date)
+        except Exception:
+            continue
+
+        if df.empty or len(df) < 60:
+            continue
+
+        monthly = resample_daily_to_monthly(df)
+
+        # 检查做多趋势
+        if check_monthly_trend(monthly, direction="LONG"):
+            trend_symbols[symbol] = {
+                "direction": "LONG",
+                "name": config["name"],
+                "ts_code": ts_code,
+            }
+        # 检查做空趋势
+        elif check_monthly_trend(monthly, direction="SHORT"):
+            trend_symbols[symbol] = {
+                "direction": "SHORT",
+                "name": config["name"],
+                "ts_code": ts_code,
+            }
+
+    return trend_symbols
 
 
 # ==================== 策略回测引擎 ====================
@@ -349,6 +490,11 @@ class DCBacktestEngine:
         profit_tier_1: float = 10.0,
         profit_tier_2: float = 20.0,
         profit_tier_3: float = 30.0,
+        # 保证金控制
+        margin_rate: float = 0.10,
+        max_margin_ratio: float = 0.80,
+        # 月线趋势过滤
+        monthly_trend_dates: Optional[Dict] = None,  # {date_str: bool} 每日是否处于月线趋势中
     ):
         self.initial_capital = capital
         self.capital = capital
@@ -357,11 +503,16 @@ class DCBacktestEngine:
         self.slippage = slippage
         self.price_tick = price_tick
         self.vt_symbol = vt_symbol
+        self.margin_rate = margin_rate
+        self.max_margin_ratio = max_margin_ratio
+        self.monthly_trend_dates = monthly_trend_dates or {}
 
         self.ma_window = ma_window
         self.ma5_window = ma5_window
         self.breakout_window = breakout_window
         self.atr_window = atr_window
+        self.boll_window = boll_window
+        self.boll_std = boll_std
         self.risk_per_trade = risk_per_trade
         self.initial_stop_atr = initial_stop_atr
         self.breakeven_trigger_atr = breakeven_trigger_atr
@@ -459,6 +610,16 @@ class DCBacktestEngine:
             # 计算指标
             ma40 = np.mean(closes[i - self.ma_window:i])
             ma5 = np.mean(closes[i - self.ma5_window:i])
+            # 布林带（BLN=10, BLP=1）
+            if i >= self.boll_window:
+                boll_close = closes[i - self.boll_window:i]
+                boll_mid = np.mean(boll_close)
+                boll_std_val = np.std(boll_close, ddof=0)
+                boll_top = boll_mid + self.boll_std * boll_std_val
+                boll_bot = boll_mid - self.boll_std * boll_std_val
+            else:
+                boll_top = 0.0
+                boll_bot = 0.0
             # ATR
             trs = []
             for j in range(i - self.atr_window, i):
@@ -521,7 +682,9 @@ class DCBacktestEngine:
 
             # 状态机
             if self.state == "WAITING_D":
-                self._check_d(bar_close, bar_low, bar_high, atr, h10, l10)
+                # 月线趋势过滤：仅在月线出趋势时才寻找D日
+                if self._check_monthly_trend_active(bar_date):
+                    self._check_d(bar_close, bar_low, bar_high, atr, h10, l10)
 
             elif self.state == "WAITING_C":
                 self._check_c(bar_close, bar_low, bar_high, ma5, atr, bar_date, equity)
@@ -547,7 +710,7 @@ class DCBacktestEngine:
                     else:
                         # 检查进入2阶段
                         entered_stage2 = self._check_enter_stage2(
-                            bar_close, bar_high, bar_low, ma5,
+                            bar_close, bar_high, bar_low, boll_top, boll_bot,
                             prev_bar_high, prev_bar_low, prev2_bar_high, prev2_bar_low
                         )
 
@@ -573,7 +736,7 @@ class DCBacktestEngine:
                     if bar_close < ma40:
                         equity = self._close_all(bar_close, bar_date, equity)
                         self._reset_state()
-                    elif bar_close > ma5:
+                    elif bar_high >= boll_top:
                         self.stage3_attempt_count = 0
                         self.stage3_consolidation_count = 0
                         self.rhythm_zheng_tu_count = 0
@@ -583,7 +746,7 @@ class DCBacktestEngine:
                     if bar_close > ma40:
                         equity = self._close_all(bar_close, bar_date, equity)
                         self._reset_state()
-                    elif bar_close < ma5:
+                    elif bar_low <= boll_bot:
                         self.stage3_attempt_count = 0
                         self.stage3_consolidation_count = 0
                         self.rhythm_zheng_tu_count = 0
@@ -622,11 +785,11 @@ class DCBacktestEngine:
                                 is_stage3=True
                             )
 
-                    # 跌回2阶段
+                    # 跌回2阶段（K线触及布林带边界）
                     if self.state == "STAGE_3":  # 未被其他逻辑改变
-                        if self.direction == "LONG" and bar_close < ma5:
+                        if self.direction == "LONG" and bar_low <= boll_bot:
                             self.state = "STAGE_2"
-                        elif self.direction == "SHORT" and bar_close > ma5:
+                        elif self.direction == "SHORT" and bar_high >= boll_top:
                             self.state = "STAGE_2"
 
                     # 123结构止盈
@@ -637,8 +800,9 @@ class DCBacktestEngine:
                         )
 
             elif self.state == "DORMANT":
-                # 休眠状态：等待新D日
-                self._check_d(bar_close, bar_low, bar_high, atr, h10, l10)
+                # 休眠状态：等待新D日（月线趋势过滤）
+                if self._check_monthly_trend_active(bar_date):
+                    self._check_d(bar_close, bar_low, bar_high, atr, h10, l10)
 
             # 记录权益
             unrealized = self._calc_unrealized_pnl(bar_close)
@@ -797,15 +961,15 @@ class DCBacktestEngine:
         return True
 
     # ---- 进入2阶段检测 ----
-    def _check_enter_stage2(self, close, high, low, ma5,
+    def _check_enter_stage2(self, close, high, low, boll_top, boll_bot,
                             prev_high, prev_low, prev2_high, prev2_low) -> bool:
-        """进入2阶段条件：收盘跌破MA5 或 连续两日高低点下移"""
+        """进入2阶段条件：K线低点碰到BOT（做多）/ K线高点碰到TOP（做空） 或 连续两日高低点下移"""
         if self.direction == "LONG":
-            cond_close5 = close < ma5
+            cond_touch_band = low <= boll_bot
         else:
-            cond_close5 = close > ma5
+            cond_touch_band = high >= boll_top
 
-        if cond_close5:
+        if cond_touch_band:
             return True
 
         # 连续两日高低点变化
@@ -943,6 +1107,10 @@ class DCBacktestEngine:
         # 失败减仓
         volume = self._calc_volume_with_reduction(atr)
         if volume <= 0:
+            return equity
+
+        # 保证金检查
+        if not self._can_open_position(equity, trigger, volume):
             return equity
 
         if self.direction == "LONG":
@@ -1096,6 +1264,41 @@ class DCBacktestEngine:
         return equity
 
     # ---- 辅助 ----
+    def _calc_total_margin(self, current_price: float) -> float:
+        """计算当前全部持仓的保证金占用"""
+        total_margin = 0.0
+        for pos in self.positions:
+            price = current_price  # 用当前价格计算保证金
+            total_margin += price * pos["volume"] * self.contract_multiplier * self.margin_rate
+        return total_margin
+
+    def _calc_margin_ratio(self, equity: float, current_price: float) -> float:
+        """计算保证金占用比例 = 保证金 / 权益"""
+        if equity <= 0:
+            return 1.0
+        total_margin = self._calc_total_margin(current_price)
+        return total_margin / equity
+
+    def _can_open_position(self, equity: float, current_price: float,
+                           volume: int) -> bool:
+        """检查新开仓后保证金是否超限"""
+        if volume <= 0:
+            return False
+        current_margin = self._calc_total_margin(current_price)
+        new_margin = current_price * volume * self.contract_multiplier * self.margin_rate
+        total_margin = current_margin + new_margin
+        unrealized = self._calc_unrealized_pnl(current_price)
+        total_equity = equity + unrealized
+        if total_equity <= 0:
+            return False
+        return (total_margin / total_equity) < self.max_margin_ratio
+
+    def _check_monthly_trend_active(self, bar_date: str) -> bool:
+        """检查当前日期是否处于月线趋势激活状态"""
+        if not self.monthly_trend_dates:
+            return True  # 未设置月线过滤则默认全部放行
+        return self.monthly_trend_dates.get(str(bar_date)[:8], False)
+
     def _calc_volume(self, atr):
         """标准仓位计算"""
         if atr <= 0:
@@ -1198,7 +1401,7 @@ class DCBacktestEngine:
         return {
             "total_return": 0, "total_return_pct": 0,
             "total_trades": 0, "win_trades": 0, "loss_trades": 0,
-            "win_rate": 0, "max_drawdown": 0, "sharpe_ratio": 0,
+            "win_rate": 0, "profit_loss_ratio": 0, "max_drawdown": 0, "sharpe_ratio": 0,
             "final_capital": self.initial_capital,
             "equity_curve": [], "price_curve": [], "trade_records": [],
             "trade_pairs": [],
@@ -1230,6 +1433,13 @@ class DCBacktestEngine:
         total_t = len(close_trades)
         win_rate = win / total_t if total_t > 0 else 0
 
+        # 盈亏比 = 平均盈利 / 平均亏损(绝对值)
+        win_pnls = [t["pnl"] for t in close_trades if t["pnl"] > 0]
+        loss_pnls = [abs(t["pnl"]) for t in close_trades if t["pnl"] <= 0]
+        avg_win = np.mean(win_pnls) if win_pnls else 0
+        avg_loss = np.mean(loss_pnls) if loss_pnls else 0
+        profit_loss_ratio = round(avg_win / avg_loss, 2) if avg_loss > 0 else 0
+
         # Sharpe (简化：日收益率)
         daily_rets = []
         for i in range(1, len(equities)):
@@ -1249,6 +1459,7 @@ class DCBacktestEngine:
             "win_trades": win,
             "loss_trades": loss,
             "win_rate": round(win_rate, 4),
+            "profit_loss_ratio": profit_loss_ratio,
             "max_drawdown": round(-max_dd, 2),
             "sharpe_ratio": round(sharpe, 4),
             "equity_curve": self.equity_curve,
@@ -1286,6 +1497,7 @@ def save_to_dashboard_db(symbol: str, config: dict, result: dict, df: pd.DataFra
             win_trades INTEGER DEFAULT 0,
             loss_trades INTEGER DEFAULT 0,
             win_rate REAL DEFAULT 0,
+            profit_loss_ratio REAL DEFAULT 0,
             max_drawdown REAL DEFAULT 0,
             sharpe_ratio REAL DEFAULT 0,
             buy_hold_return REAL DEFAULT 0,
@@ -1333,16 +1545,17 @@ def save_to_dashboard_db(symbol: str, config: dict, result: dict, df: pd.DataFra
             strategy_params, initial_capital, final_capital,
             total_return, total_return_pct,
             total_trades, win_trades, loss_trades, win_rate,
+            profit_loss_ratio,
             max_drawdown, sharpe_ratio, buy_hold_return, excess_return,
             equity_curve, price_curve, trade_records, trade_pairs, status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (
         "DCEzMoneySniper" + strategy_suffix,
         vt_symbol,
         start_date,
         end_date,
         params,
-        1000000.0,
+        INITIAL_CAPITAL,
         result["final_capital"],
         result["total_return"],
         result["total_return_pct"],
@@ -1350,6 +1563,7 @@ def save_to_dashboard_db(symbol: str, config: dict, result: dict, df: pd.DataFra
         result["win_trades"],
         result["loss_trades"],
         result["win_rate"],
+        result.get("profit_loss_ratio", 0),
         result["max_drawdown"],
         result["sharpe_ratio"],
         round(buy_hold_ret, 2),
@@ -1396,10 +1610,77 @@ def notify_dashboard(event: str, data: dict, base_url: str = "http://localhost:8
 
 # ==================== 主流程 ====================
 
+INITIAL_CAPITAL = 2000000.0  # 初始资金200万
+MAX_MARGIN_RATIO = 0.80     # 最大保证金占用比例80%
+
+
+def build_monthly_trend_dates(df_daily: pd.DataFrame,
+                              ma_window: int = 40, breakout_window: int = 10) -> dict:
+    """
+    基于日线数据生成每日月线趋势状态映射。
+    逐月滚动检查月线是否满足D日+MA40条件，
+    当月满足条件时，该月内所有日期标记为True。
+
+    返回: {date_str: True/False}
+    """
+    if df_daily.empty:
+        return {}
+
+    df = df_daily.copy()
+    df['trade_date_dt'] = pd.to_datetime(df['trade_date'].astype(str))
+    df['year_month'] = df['trade_date_dt'].dt.to_period('M')
+
+    monthly = resample_daily_to_monthly(df)
+    if len(monthly) < 3:
+        return {}
+
+    # 为每个月计算月线趋势状态
+    month_trend = {}
+    for idx in range(2, len(monthly)):
+        ym = monthly.iloc[idx]['year_month']
+        # 取截止当前月的全部月线数据
+        sub_monthly = monthly.iloc[:idx + 1]
+        closes = sub_monthly['close'].values.astype(float)
+        highs = sub_monthly['high'].values.astype(float)
+        lows = sub_monthly['low'].values.astype(float)
+
+        actual_ma = min(ma_window, len(closes) - 1)
+        if actual_ma < 5:
+            month_trend[ym] = False
+            continue
+
+        ma40_val = np.mean(closes[-actual_ma - 1:-1])
+        last_close = closes[-1]
+
+        actual_bo = min(breakout_window, len(highs) - 1)
+        if actual_bo < 2:
+            month_trend[ym] = False
+            continue
+
+        # 做多趋势：收盘>=过去N月最高 且 在MA40之上
+        h_n = np.max(highs[-actual_bo - 1:-1])
+        long_trend = (last_close >= h_n) and (last_close > ma40_val)
+
+        # 做空趋势：收盘<=过去N月最低 且 在MA40之下
+        l_n = np.min(lows[-actual_bo - 1:-1])
+        short_trend = (last_close <= l_n) and (last_close < ma40_val)
+
+        month_trend[ym] = long_trend or short_trend
+
+    # 映射到每日
+    trend_dates = {}
+    for _, row in df.iterrows():
+        ym = row['year_month']
+        date_str = str(row['trade_date'])[:8]
+        trend_dates[date_str] = month_trend.get(ym, False)
+
+    return trend_dates
+
+
 def run_yearly_backtest(year: int, md: MarketData, skip_existing: bool = False):
-    """对指定年度运行全品种回测"""
-    # 回测区间：取前一年9月开始（指标预热），实际回测该年度数据
-    data_start = f"{year - 1}0801"
+    """对指定年度运行全品种回测（含月线趋势过滤 + 保证金控制）"""
+    # 回测区间：取更早数据用于月线指标预热
+    data_start = f"{year - 4}0101"  # 往前取4年，保证月线MA40有足够数据
     bt_start = f"{year}0101"
     bt_end = f"{year}1231"
 
@@ -1421,13 +1702,16 @@ def run_yearly_backtest(year: int, md: MarketData, skip_existing: bool = False):
 
     print(f"\n{'=' * 60}")
     print(f"DC EZ Money Sniper 策略回测 - {year}年")
-    print(f"品种: {len(SYMBOL_CONFIG)}个期货品种")
+    print(f"初始资金: {INITIAL_CAPITAL:,.0f}元")
+    print(f"保证金上限: {MAX_MARGIN_RATIO*100:.0f}%")
+    print(f"品种: {len(SYMBOL_CONFIG)}个期货品种 (月线趋势过滤)")
     if existing_symbols:
         print(f"已完成: {len(existing_symbols)}个 (将跳过)")
     print(f"回测区间: {bt_start} ~ {bt_end}")
     print(f"{'=' * 60}")
 
     results_summary = []
+    skipped_no_trend = []
 
     for symbol, config in SYMBOL_CONFIG.items():
         ts_code = config["ts_code_fmt"]
@@ -1441,7 +1725,7 @@ def run_yearly_backtest(year: int, md: MarketData, skip_existing: bool = False):
         print(f"[{year}] 回测 {config['name']}({symbol}) - {ts_code}")
         print(f"{'─' * 50}")
 
-        # 获取数据（多取几个月用于指标预热）
+        # 获取数据（多取几年用于月线指标预热）
         try:
             df = md.get_daily(ts_code, start=data_start, end=bt_end)
         except Exception as e:
@@ -1454,14 +1738,31 @@ def run_yearly_backtest(year: int, md: MarketData, skip_existing: bool = False):
 
         print(f"  获取到 {len(df)} 条日K数据 [{df['trade_date'].iloc[0]} ~ {df['trade_date'].iloc[-1]}]")
 
+        # 生成月线趋势日期映射
+        monthly_trend = build_monthly_trend_dates(df)
+        # 统计回测区间内有多少天处于月线趋势中
+        bt_trend_days = sum(1 for d, v in monthly_trend.items()
+                           if v and d >= bt_start and d <= bt_end)
+        bt_total_days = sum(1 for d in monthly_trend.keys()
+                           if d >= bt_start and d <= bt_end)
+        print(f"  月线趋势: {bt_trend_days}/{bt_total_days}天活跃")
+
+        if bt_trend_days == 0:
+            print(f"  ⏭ 跳过 - {year}年内无月线趋势信号")
+            skipped_no_trend.append(config['name'])
+            continue
+
         # 运行回测
         engine = DCBacktestEngine(
-            capital=1000000.0,
+            capital=INITIAL_CAPITAL,
             contract_multiplier=config["contract_multiplier"],
             rate=config["rate"],
             slippage=config["slippage"],
             price_tick=config["price_tick"],
             vt_symbol=ts_code,
+            margin_rate=config.get("margin_rate", 0.10),
+            max_margin_ratio=MAX_MARGIN_RATIO,
+            monthly_trend_dates=monthly_trend,
         )
 
         result = engine.run(df)
@@ -1498,13 +1799,17 @@ def run_yearly_backtest(year: int, md: MarketData, skip_existing: bool = False):
     print(f"\n{'=' * 60}")
     print(f"{year}年 回测汇总")
     print(f"{'=' * 60}")
-    print(f"{'品种':<8} {'收益率':>10} {'交易数':>8} {'胜率':>8} {'最大回撤':>10}")
-    print("-" * 50)
+    print(f"{'品种':<8} {'收益率':>10} {'交易数':>8} {'胜率':>8} {'盈亏比':>8} {'最大回撤':>10}")
+    print("-" * 58)
     for r in sorted(results_summary, key=lambda x: x['return_pct'], reverse=True):
         print(f"{r['name']:<8} {r['return_pct']:>9.2f}% {r['trades']:>8} "
-              f"{r['win_rate']*100:>7.1f}% {r['max_dd']:>9.2f}%")
+              f"{r['win_rate']*100:>7.1f}% {r.get('pl_ratio',0):>7.2f} {r['max_dd']:>9.2f}%")
 
-    print(f"\n✅ {year}年 共 {len(results_summary)} 个品种回测完成")
+    if skipped_no_trend:
+        print(f"\n月线无趋势跳过({len(skipped_no_trend)}个): {', '.join(skipped_no_trend)}")
+
+    print(f"\n✅ {year}年 共 {len(results_summary)} 个品种回测完成"
+          f"（{len(skipped_no_trend)} 个月线无趋势跳过）")
     return results_summary
 
 
@@ -1566,7 +1871,9 @@ def main():
 
         print("=" * 60)
         print("DC EZ Money Sniper 策略回测")
-        print(f"品种: {len(SYMBOL_CONFIG)}个期货品种")
+        print(f"初始资金: {INITIAL_CAPITAL:,.0f}元")
+        print(f"保证金上限: {MAX_MARGIN_RATIO*100:.0f}%")
+        print(f"品种: {len(SYMBOL_CONFIG)}个期货品种 (月线趋势过滤)")
         print("时间: 最近一年")
         print("=" * 60)
 
@@ -1576,8 +1883,11 @@ def main():
             print(f"\n{'─' * 50}")
             print(f"回测 {config['name']}({symbol}) - {ts_code}")
             print(f"{'─' * 50}")
+
+            # 获取更多历史数据用于月线预热
+            data_start = (start_d - timedelta(days=4*365)).strftime("%Y%m%d")
             try:
-                df = md.get_daily(ts_code, start=start_d.strftime("%Y%m%d"), end=end_d.strftime("%Y%m%d"))
+                df = md.get_daily(ts_code, start=data_start, end=end_d.strftime("%Y%m%d"))
             except Exception as e:
                 print(f"  ❌ 获取数据失败: {e}")
                 continue
@@ -1585,13 +1895,20 @@ def main():
                 print(f"  ❌ 无数据")
                 continue
             print(f"  获取到 {len(df)} 条日K数据 [{df['trade_date'].iloc[0]} ~ {df['trade_date'].iloc[-1]}]")
+
+            # 生成月线趋势
+            monthly_trend = build_monthly_trend_dates(df)
+
             engine = DCBacktestEngine(
-                capital=1000000.0,
+                capital=INITIAL_CAPITAL,
                 contract_multiplier=config["contract_multiplier"],
                 rate=config["rate"],
                 slippage=config["slippage"],
                 price_tick=config["price_tick"],
                 vt_symbol=ts_code,
+                margin_rate=config.get("margin_rate", 0.10),
+                max_margin_ratio=MAX_MARGIN_RATIO,
+                monthly_trend_dates=monthly_trend,
             )
             result = engine.run(df)
             print(f"  最终资金: {result['final_capital']:,.2f}")
@@ -1619,11 +1936,11 @@ def main():
         print(f"\n{'=' * 60}")
         print("回测汇总")
         print(f"{'=' * 60}")
-        print(f"{'品种':<8} {'收益率':>10} {'交易数':>8} {'胜率':>8} {'最大回撤':>10}")
-        print("-" * 50)
+        print(f"{'品种':<8} {'收益率':>10} {'交易数':>8} {'胜率':>8} {'盈亏比':>8} {'最大回撤':>10}")
+        print("-" * 58)
         for r in results_summary:
             print(f"{r['name']:<8} {r['return_pct']:>9.2f}% {r['trades']:>8} "
-                  f"{r['win_rate']*100:>7.1f}% {r['max_dd']:>9.2f}%")
+                  f"{r['win_rate']*100:>7.1f}% {r.get('pl_ratio',0):>7.2f} {r['max_dd']:>9.2f}%")
         print(f"\n✅ 共 {len(results_summary)} 个品种回测完成，结果已集成到 Dashboard")
 
 
