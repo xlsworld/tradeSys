@@ -234,6 +234,26 @@ class SymbolInfo(Base):
     )
 
 
+class MonthlyTrendCache(Base):
+    """月线趋势缓存表：记录每个品种每月的月线趋势状态"""
+    __tablename__ = 'monthly_trend_cache'
+    
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    ts_code = Column(String(20), nullable=False, comment='品种代码，如 JM.DCE')
+    year_month = Column(String(7), nullable=False, comment='年月，如 2025-01')
+    has_trend = Column(Integer, nullable=False, default=0, comment='是否有月线趋势 0=无 1=有')
+    direction = Column(String(10), comment='趋势方向 LONG/SHORT/NONE')
+    
+    # 时间戳
+    created_at = Column(DateTime, default=datetime.now)
+    
+    __table_args__ = (
+        UniqueConstraint('ts_code', 'year_month', name='uq_monthly_trend'),
+        Index('idx_trend_code_month', 'ts_code', 'year_month'),
+        {'comment': '月线趋势缓存表'}
+    )
+
+
 # 频率映射表
 FREQ_TABLE_MAP = {
     'daily': FuturesDailyKline,

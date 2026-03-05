@@ -474,6 +474,8 @@ class DCBacktestEngine:
         ma5_window: int = 5,
         breakout_window: int = 10,
         atr_window: int = 14,
+        boll_window: int = 10,
+        boll_std: float = 1.0,
         risk_per_trade: float = 0.01,
         initial_stop_atr: float = 0.7,
         breakeven_trigger_atr: float = 1.5,
@@ -1471,16 +1473,8 @@ class DCBacktestEngine:
 
 # ==================== 写入 Dashboard 数据库 ====================
 
-def save_to_dashboard_db(symbol: str, config: dict, result: dict, df: pd.DataFrame, strategy_suffix: str = ""):
-    """将回测结果写入 dashboard 的 SQLite 数据库"""
-    import sqlite3
-
-    db_path = PROJECT_ROOT / "data" / "patrick_quant.db"
-
-    conn = sqlite3.connect(str(db_path))
-    cursor = conn.cursor()
-
-    # 确保表存在
+def _ensure_backtest_table(cursor):
+    """确保回测结果表存在"""
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS backtest_results (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1511,12 +1505,26 @@ def save_to_dashboard_db(symbol: str, config: dict, result: dict, df: pd.DataFra
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """)
-
-    # 兼容旧表：添加 trade_pairs 列（如果不存在）
     try:
         cursor.execute("ALTER TABLE backtest_results ADD COLUMN trade_pairs TEXT")
-    except sqlite3.OperationalError:
-        pass  # 列已存在
+    except Exception:
+        pass
+    try:
+        cursor.execute("ALTER TABLE backtest_results ADD COLUMN profit_loss_ratio REAL DEFAULT 0")
+    except Exception:
+        pass
+
+
+def save_to_dashboard_db(symbol: str, config: dict, result: dict, df: pd.DataFrame, strategy_suffix: str = ""):
+    """将回测结果写入 dashboard 的 SQLite 数据库"""
+    import sqlite3
+
+    db_path = PROJECT_ROOT / "data" / "patrick_quant.db"
+
+    conn = sqlite3.connect(str(db_path))
+    cursor = conn.cursor()
+
+    _ensure_backtest_table(cursor)
 
     dates = df['trade_date'].values
     start_date = str(dates[0])
@@ -1590,6 +1598,128 @@ def save_to_dashboard_db(symbol: str, config: dict, result: dict, df: pd.DataFra
     return row_id
 
 
+def save_aggregated_to_dashboard_db(
+    all_results: List[Dict],
+    start_date: str,
+    end_date: str,
+    strategy_suffix: str = "",
+    trend_symbols: Optional[Dict] = None,
+):
+    """
+    将全品种聚合回测结果以 vt_symbol='ALL' 写入 dashboard 数据库。
+    all_results: [{symbol, name, result, ...}, ...]
+    """
+    import sqlite3
+
+    if not all_results:
+        return None
+
+    db_path = PROJECT_ROOT / "data" / "patrick_quant.db"
+    conn = sqlite3.connect(str(db_path))
+    cursor = conn.cursor()
+    _ensure_backtest_table(cursor)
+
+    # 聚合统计
+    total_return = sum(r["result"]["total_return"] for r in all_results)
+    total_trades = sum(r["result"]["total_trades"] for r in all_results)
+    total_wins = sum(r["result"]["win_trades"] for r in all_results)
+    total_losses = sum(r["result"]["loss_trades"] for r in all_results)
+    win_rate = total_wins / total_trades if total_trades > 0 else 0
+
+    # 聚合盈亏比：加权平均
+    all_pl_ratios = [r["result"].get("profit_loss_ratio", 0) for r in all_results]
+    avg_pl_ratio = np.mean([p for p in all_pl_ratios if p > 0]) if any(p > 0 for p in all_pl_ratios) else 0
+
+    # 最大回撤：取所有品种中最差的
+    max_dd = min(r["result"]["max_drawdown"] for r in all_results)
+
+    # Sharpe：简单平均
+    avg_sharpe = np.mean([r["result"]["sharpe_ratio"] for r in all_results])
+
+    total_return_pct = total_return / INITIAL_CAPITAL * 100
+
+    # 品种列表信息
+    symbols_info = []
+    for r in all_results:
+        symbols_info.append({
+            "symbol": r["symbol"],
+            "name": r["name"],
+            "return_pct": r["result"]["total_return_pct"],
+            "trades": r["result"]["total_trades"],
+        })
+
+    params = json.dumps({
+        "mode": "auto_filtered",
+        "symbols_count": len(all_results),
+        "symbols": symbols_info,
+        "trend_symbols": list(trend_symbols.keys()) if trend_symbols else [],
+    })
+
+    # 聚合所有 trade_pairs
+    all_trade_pairs = []
+    all_trade_records = []
+    for r in all_results:
+        for tp in r["result"].get("trade_pairs", []):
+            tp_copy = dict(tp)
+            tp_copy["symbol"] = r["symbol"]
+            tp_copy["symbol_name"] = r["name"]
+            all_trade_pairs.append(tp_copy)
+        for tr in r["result"].get("trade_records", []):
+            tr_copy = dict(tr)
+            tr_copy["symbol"] = r["symbol"]
+            tr_copy["symbol_name"] = r["name"]
+            all_trade_records.append(tr_copy)
+
+    cursor.execute("""
+        INSERT INTO backtest_results (
+            strategy_name, vt_symbol, start_date, end_date,
+            strategy_params, initial_capital, final_capital,
+            total_return, total_return_pct,
+            total_trades, win_trades, loss_trades, win_rate,
+            profit_loss_ratio,
+            max_drawdown, sharpe_ratio, buy_hold_return, excess_return,
+            equity_curve, price_curve, trade_records, trade_pairs, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (
+        "DCEzMoneySniper" + strategy_suffix,
+        "ALL",
+        start_date,
+        end_date,
+        params,
+        INITIAL_CAPITAL,
+        round(INITIAL_CAPITAL + total_return, 2),
+        round(total_return, 2),
+        round(total_return_pct, 2),
+        total_trades,
+        total_wins,
+        total_losses,
+        round(win_rate, 4),
+        round(avg_pl_ratio, 2),
+        round(max_dd, 2),
+        round(avg_sharpe, 4),
+        0,  # buy_hold_return N/A for ALL
+        0,  # excess_return N/A for ALL
+        json.dumps([]),  # equity_curve 聚合意义不大，留空
+        json.dumps([]),  # price_curve N/A for ALL
+        json.dumps(all_trade_records),
+        json.dumps(all_trade_pairs),
+        "completed",
+    ))
+
+    conn.commit()
+    row_id = cursor.lastrowid
+    conn.close()
+
+    notify_dashboard("backtest_completed", {
+        "id": row_id,
+        "symbol": "ALL",
+        "strategy": "DCEzMoneySniper",
+        "return_pct": round(total_return_pct, 2),
+    })
+
+    return row_id
+
+
 def notify_dashboard(event: str, data: dict, base_url: str = "http://localhost:8000"):
     """通知 dashboard 后端有新回测结果（通过 HTTP POST）"""
     import urllib.request
@@ -1615,11 +1745,15 @@ MAX_MARGIN_RATIO = 0.80     # 最大保证金占用比例80%
 
 
 def build_monthly_trend_dates(df_daily: pd.DataFrame,
-                              ma_window: int = 40, breakout_window: int = 10) -> dict:
+                              ma_window: int = 40, breakout_window: int = 10,
+                              ts_code: str = "", use_cache: bool = True) -> dict:
     """
     基于日线数据生成每日月线趋势状态映射。
     逐月滚动检查月线是否满足D日+MA40条件，
     当月满足条件时，该月内所有日期标记为True。
+
+    优化：对历史已结束月份使用 market_data.db 缓存，
+    仅对当前未完结月份重新计算。
 
     返回: {date_str: True/False}
     """
@@ -1634,11 +1768,40 @@ def build_monthly_trend_dates(df_daily: pd.DataFrame,
     if len(monthly) < 3:
         return {}
 
-    # 为每个月计算月线趋势状态
-    month_trend = {}
+    # ---- 缓存层：尝试从数据库读取已缓存的月线趋势 ----
+    cached_trends = {}
+    db = None
+    all_year_months = []
     for idx in range(2, len(monthly)):
         ym = monthly.iloc[idx]['year_month']
-        # 取截止当前月的全部月线数据
+        all_year_months.append(str(ym))
+
+    if use_cache and ts_code:
+        try:
+            from market_data.db.database import MarketDatabase
+            db = MarketDatabase()
+            cached_trends = db.get_monthly_trend_cache(ts_code, all_year_months)
+        except Exception:
+            cached_trends = {}
+
+    # 判断当前月（未完结，不可缓存）
+    from datetime import datetime as _dt
+    current_ym = _dt.now().strftime("%Y-%m")
+
+    # ---- 计算月线趋势 ----
+    month_trend = {}
+    new_cache_records = []
+
+    for idx in range(2, len(monthly)):
+        ym = monthly.iloc[idx]['year_month']
+        ym_str = str(ym)
+
+        # 历史月份命中缓存直接使用
+        if ym_str in cached_trends and ym_str != current_ym:
+            month_trend[ym] = cached_trends[ym_str]['has_trend']
+            continue
+
+        # 计算趋势
         sub_monthly = monthly.iloc[:idx + 1]
         closes = sub_monthly['close'].values.astype(float)
         highs = sub_monthly['high'].values.astype(float)
@@ -1647,6 +1810,11 @@ def build_monthly_trend_dates(df_daily: pd.DataFrame,
         actual_ma = min(ma_window, len(closes) - 1)
         if actual_ma < 5:
             month_trend[ym] = False
+            if ym_str != current_ym:
+                new_cache_records.append({
+                    'ts_code': ts_code, 'year_month': ym_str,
+                    'has_trend': 0, 'direction': 'NONE'
+                })
             continue
 
         ma40_val = np.mean(closes[-actual_ma - 1:-1])
@@ -1655,17 +1823,43 @@ def build_monthly_trend_dates(df_daily: pd.DataFrame,
         actual_bo = min(breakout_window, len(highs) - 1)
         if actual_bo < 2:
             month_trend[ym] = False
+            if ym_str != current_ym:
+                new_cache_records.append({
+                    'ts_code': ts_code, 'year_month': ym_str,
+                    'has_trend': 0, 'direction': 'NONE'
+                })
             continue
 
-        # 做多趋势：收盘>=过去N月最高 且 在MA40之上
+        # 做多趋势
         h_n = np.max(highs[-actual_bo - 1:-1])
         long_trend = (last_close >= h_n) and (last_close > ma40_val)
 
-        # 做空趋势：收盘<=过去N月最低 且 在MA40之下
+        # 做空趋势
         l_n = np.min(lows[-actual_bo - 1:-1])
         short_trend = (last_close <= l_n) and (last_close < ma40_val)
 
-        month_trend[ym] = long_trend or short_trend
+        has_trend = long_trend or short_trend
+        month_trend[ym] = has_trend
+
+        direction = 'NONE'
+        if long_trend:
+            direction = 'LONG'
+        elif short_trend:
+            direction = 'SHORT'
+
+        # 只缓存历史已完结月份
+        if ym_str != current_ym:
+            new_cache_records.append({
+                'ts_code': ts_code, 'year_month': ym_str,
+                'has_trend': 1 if has_trend else 0, 'direction': direction
+            })
+
+    # ---- 回写缓存 ----
+    if new_cache_records and db:
+        try:
+            db.save_monthly_trend_cache(new_cache_records)
+        except Exception:
+            pass  # 缓存写入失败不影响主流程
 
     # 映射到每日
     trend_dates = {}
@@ -1678,7 +1872,9 @@ def build_monthly_trend_dates(df_daily: pd.DataFrame,
 
 
 def run_yearly_backtest(year: int, md: MarketData, skip_existing: bool = False):
-    """对指定年度运行全品种回测（含月线趋势过滤 + 保证金控制）"""
+    """对指定年度运行全品种回测（含月线趋势自动筛选 + 保证金控制）
+    自动筛选：仅回测月线出趋势的品种，并将聚合结果以 vt_symbol='ALL' 写入数据库
+    """
     # 回测区间：取更早数据用于月线指标预热
     data_start = f"{year - 4}0101"  # 往前取4年，保证月线MA40有足够数据
     bt_start = f"{year}0101"
@@ -1686,6 +1882,7 @@ def run_yearly_backtest(year: int, md: MarketData, skip_existing: bool = False):
 
     # 查询已完成品种
     existing_symbols = set()
+    has_all_result = False
     if skip_existing:
         try:
             import sqlite3
@@ -1696,28 +1893,34 @@ def run_yearly_backtest(year: int, md: MarketData, skip_existing: bool = False):
                 (f"DCEzMoneySniper_{year}",)
             ).fetchall()
             existing_symbols = set(r[0] for r in rows)
+            has_all_result = "ALL" in existing_symbols
             conn.close()
         except Exception:
             pass
 
+    if has_all_result and skip_existing:
+        print(f"\n  ⏭ 跳过 {year}年 - 已有 ALL 聚合回测结果")
+        return []
+
     print(f"\n{'=' * 60}")
-    print(f"DC EZ Money Sniper 策略回测 - {year}年")
+    print(f"DC EZ Money Sniper 策略回测 - {year}年（自动筛选模式）")
     print(f"初始资金: {INITIAL_CAPITAL:,.0f}元")
     print(f"保证金上限: {MAX_MARGIN_RATIO*100:.0f}%")
-    print(f"品种: {len(SYMBOL_CONFIG)}个期货品种 (月线趋势过滤)")
+    print(f"品种: {len(SYMBOL_CONFIG)}个期货品种 → 月线趋势自动筛选")
     if existing_symbols:
         print(f"已完成: {len(existing_symbols)}个 (将跳过)")
     print(f"回测区间: {bt_start} ~ {bt_end}")
     print(f"{'=' * 60}")
 
     results_summary = []
+    aggregated_results = []  # 用于聚合保存
     skipped_no_trend = []
 
     for symbol, config in SYMBOL_CONFIG.items():
         ts_code = config["ts_code_fmt"]
 
-        # 跳过已完成品种
-        if ts_code in existing_symbols:
+        # 跳过已完成品种（单品种结果）
+        if ts_code in existing_symbols and skip_existing:
             print(f"\n  ⏭ 跳过 {config['name']}({symbol}) - 已有回测结果")
             continue
 
@@ -1738,8 +1941,8 @@ def run_yearly_backtest(year: int, md: MarketData, skip_existing: bool = False):
 
         print(f"  获取到 {len(df)} 条日K数据 [{df['trade_date'].iloc[0]} ~ {df['trade_date'].iloc[-1]}]")
 
-        # 生成月线趋势日期映射
-        monthly_trend = build_monthly_trend_dates(df)
+        # 生成月线趋势日期映射（带缓存）
+        monthly_trend = build_monthly_trend_dates(df, ts_code=ts_code)
         # 统计回测区间内有多少天处于月线趋势中
         bt_trend_days = sum(1 for d, v in monthly_trend.items()
                            if v and d >= bt_start and d <= bt_end)
@@ -1774,39 +1977,51 @@ def run_yearly_backtest(year: int, md: MarketData, skip_existing: bool = False):
         print(f"  最大回撤: {result['max_drawdown']:.2f}%")
         print(f"  Sharpe: {result['sharpe_ratio']:.4f}")
 
-        # 写入 dashboard 数据库（策略名称带年份标记）
-        try:
-            row_id = save_to_dashboard_db(
-                symbol, config, result, df,
-                strategy_suffix=f"_{year}",
-            )
-            print(f"  ✅ 已写入 dashboard 数据库 (id={row_id})")
-            results_summary.append({
-                "symbol": symbol,
-                "name": config["name"],
-                "return_pct": result["total_return_pct"],
-                "trades": result["total_trades"],
-                "win_rate": result["win_rate"],
-                "max_dd": result["max_drawdown"],
-                "db_id": row_id,
-            })
-        except Exception as e:
-            print(f"  ❌ 写入数据库失败: {e}")
-            import traceback
-            traceback.print_exc()
+        results_summary.append({
+            "symbol": symbol,
+            "name": config["name"],
+            "return_pct": result["total_return_pct"],
+            "trades": result["total_trades"],
+            "win_rate": result["win_rate"],
+            "max_dd": result["max_drawdown"],
+        })
+
+        aggregated_results.append({
+            "symbol": symbol,
+            "name": config["name"],
+            "config": config,
+            "result": result,
+            "df": df,
+        })
 
     # 汇总
     print(f"\n{'=' * 60}")
     print(f"{year}年 回测汇总")
     print(f"{'=' * 60}")
-    print(f"{'品种':<8} {'收益率':>10} {'交易数':>8} {'胜率':>8} {'盈亏比':>8} {'最大回撤':>10}")
-    print("-" * 58)
+    print(f"{'品种':<8} {'收益率':>10} {'交易数':>8} {'胜率':>8} {'最大回撤':>10}")
+    print("-" * 50)
     for r in sorted(results_summary, key=lambda x: x['return_pct'], reverse=True):
         print(f"{r['name']:<8} {r['return_pct']:>9.2f}% {r['trades']:>8} "
-              f"{r['win_rate']*100:>7.1f}% {r.get('pl_ratio',0):>7.2f} {r['max_dd']:>9.2f}%")
+              f"{r['win_rate']*100:>7.1f}% {r['max_dd']:>9.2f}%")
 
     if skipped_no_trend:
         print(f"\n月线无趋势跳过({len(skipped_no_trend)}个): {', '.join(skipped_no_trend)}")
+
+    # 保存聚合结果（vt_symbol='ALL'）
+    if aggregated_results:
+        try:
+            agg_row_id = save_aggregated_to_dashboard_db(
+                aggregated_results,
+                start_date=bt_start,
+                end_date=bt_end,
+                strategy_suffix=f"_{year}",
+            )
+            print(f"\n  ✅ 聚合结果已写入 dashboard 数据库 (id={agg_row_id}, vt_symbol=ALL)")
+            print(f"     包含 {len(aggregated_results)} 个品种的回测数据")
+        except Exception as e:
+            print(f"\n  ❌ 聚合结果写入数据库失败: {e}")
+            import traceback
+            traceback.print_exc()
 
     print(f"\n✅ {year}年 共 {len(results_summary)} 个品种回测完成"
           f"（{len(skipped_no_trend)} 个月线无趋势跳过）")
@@ -1830,8 +2045,6 @@ def main():
 
     if not years:
         # 默认：最近一年
-        end_d = date.today()
-        start_d = end_d - timedelta(days=400)
         years = None  # 标记使用旧逻辑
 
     # 初始化行情源
@@ -1865,19 +2078,20 @@ def main():
                     row += f" {pct:>9.2f}%"
                 print(row)
     else:
-        # 旧逻辑：最近一年
+        # 旧逻辑：最近一年，自动筛选模式
         end_d = date.today()
         start_d = end_d - timedelta(days=400)
 
         print("=" * 60)
-        print("DC EZ Money Sniper 策略回测")
+        print("DC EZ Money Sniper 策略回测（自动筛选模式）")
         print(f"初始资金: {INITIAL_CAPITAL:,.0f}元")
         print(f"保证金上限: {MAX_MARGIN_RATIO*100:.0f}%")
-        print(f"品种: {len(SYMBOL_CONFIG)}个期货品种 (月线趋势过滤)")
+        print(f"品种: {len(SYMBOL_CONFIG)}个期货品种 → 月线趋势自动筛选")
         print("时间: 最近一年")
         print("=" * 60)
 
         results_summary = []
+        aggregated_results = []
         for symbol, config in SYMBOL_CONFIG.items():
             ts_code = config["ts_code_fmt"]
             print(f"\n{'─' * 50}")
@@ -1896,8 +2110,17 @@ def main():
                 continue
             print(f"  获取到 {len(df)} 条日K数据 [{df['trade_date'].iloc[0]} ~ {df['trade_date'].iloc[-1]}]")
 
-            # 生成月线趋势
-            monthly_trend = build_monthly_trend_dates(df)
+            # 生成月线趋势（带缓存）
+            monthly_trend = build_monthly_trend_dates(df, ts_code=ts_code)
+
+            # 统计趋势天数
+            bt_start_str = start_d.strftime("%Y%m%d")
+            bt_end_str = end_d.strftime("%Y%m%d")
+            bt_trend_days = sum(1 for d, v in monthly_trend.items()
+                               if v and d >= bt_start_str and d <= bt_end_str)
+            if bt_trend_days == 0:
+                print(f"  ⏭ 跳过 - 回测区间内无月线趋势信号")
+                continue
 
             engine = DCBacktestEngine(
                 capital=INITIAL_CAPITAL,
@@ -1917,30 +2140,45 @@ def main():
             print(f"  胜率: {result['win_rate'] * 100:.1f}%")
             print(f"  最大回撤: {result['max_drawdown']:.2f}%")
             print(f"  Sharpe: {result['sharpe_ratio']:.4f}")
-            try:
-                row_id = save_to_dashboard_db(symbol, config, result, df)
-                print(f"  ✅ 已写入 dashboard 数据库 (id={row_id})")
-                results_summary.append({
-                    "symbol": symbol, "name": config["name"],
-                    "return_pct": result["total_return_pct"],
-                    "trades": result["total_trades"],
-                    "win_rate": result["win_rate"],
-                    "max_dd": result["max_drawdown"],
-                    "db_id": row_id,
-                })
-            except Exception as e:
-                print(f"  ❌ 写入数据库失败: {e}")
-                import traceback
-                traceback.print_exc()
+
+            results_summary.append({
+                "symbol": symbol, "name": config["name"],
+                "return_pct": result["total_return_pct"],
+                "trades": result["total_trades"],
+                "win_rate": result["win_rate"],
+                "max_dd": result["max_drawdown"],
+            })
+            aggregated_results.append({
+                "symbol": symbol,
+                "name": config["name"],
+                "config": config,
+                "result": result,
+                "df": df,
+            })
 
         print(f"\n{'=' * 60}")
         print("回测汇总")
         print(f"{'=' * 60}")
-        print(f"{'品种':<8} {'收益率':>10} {'交易数':>8} {'胜率':>8} {'盈亏比':>8} {'最大回撤':>10}")
-        print("-" * 58)
+        print(f"{'品种':<8} {'收益率':>10} {'交易数':>8} {'胜率':>8} {'最大回撤':>10}")
+        print("-" * 50)
         for r in results_summary:
             print(f"{r['name']:<8} {r['return_pct']:>9.2f}% {r['trades']:>8} "
-                  f"{r['win_rate']*100:>7.1f}% {r.get('pl_ratio',0):>7.2f} {r['max_dd']:>9.2f}%")
+                  f"{r['win_rate']*100:>7.1f}% {r['max_dd']:>9.2f}%")
+
+        # 保存聚合结果
+        if aggregated_results:
+            try:
+                agg_row_id = save_aggregated_to_dashboard_db(
+                    aggregated_results,
+                    start_date=start_d.strftime("%Y%m%d"),
+                    end_date=end_d.strftime("%Y%m%d"),
+                )
+                print(f"\n  ✅ 聚合结果已写入 dashboard 数据库 (id={agg_row_id}, vt_symbol=ALL)")
+            except Exception as e:
+                print(f"\n  ❌ 聚合结果写入数据库失败: {e}")
+                import traceback
+                traceback.print_exc()
+
         print(f"\n✅ 共 {len(results_summary)} 个品种回测完成，结果已集成到 Dashboard")
 
 

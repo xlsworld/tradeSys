@@ -12,7 +12,7 @@ import pandas as pd
 
 from .models import (
     Base, FuturesDailyKline, FuturesMinuteKline, FuturesWeeklyKline,
-    FuturesMonthlyKline, SymbolInfo, init_market_database
+    FuturesMonthlyKline, SymbolInfo, MonthlyTrendCache, init_market_database
 )
 
 
@@ -195,55 +195,52 @@ class MarketDatabase:
         end_date: date
     ) -> List[tuple]:
         """
-        查询数据缺失的时间段
+        查询数据缺失的时间段（优化版：基于已有数据范围判断，避免周末/节假日虚假缺口）
+        
+        策略：
+        1. 查询该品种在数据库中已有数据的最早和最晚日期
+        2. 仅对"已有范围之外"的头尾部分返回缺口
+        3. 小于等于5天的缺口忽略（可能是周末/节假日/年初假期等非交易日）
         
         Returns:
             [(缺失开始日期, 缺失结束日期), ...]
         """
-        # 获取已有数据的日期列表
+        from datetime import timedelta
+        
+        if freq not in ('daily', 'weekly'):
+            return []
+        
+        # 获取已有数据的日期范围
         if freq == 'daily':
             existing_data = self.get_daily_kline(ts_code, start_date, end_date)
-            existing_dates = {d.trade_date for d in existing_data}
-        elif freq in ['1min', '5min', '15min', '30min', '60min']:
-            # 分钟数据按天检查
-            existing_data = self.get_daily_kline(ts_code, start_date, end_date)
-            existing_dates = {d.trade_date for d in existing_data}
-            # 简化处理，返回缺失的日期
-            return []
         elif freq == 'weekly':
             existing_data = self.get_weekly_kline(ts_code, start_date, end_date)
-            existing_dates = {d.trade_date for d in existing_data}
         else:
             return []
         
-        # 生成应存在的所有日期
-        from datetime import timedelta
-        all_dates = set()
-        current = start_date
-        while current <= end_date:
-            all_dates.add(current)
-            current += timedelta(days=1)
+        if not existing_data:
+            # 完全没有数据，返回整个区间作为一个缺口
+            return [(start_date, end_date)]
         
-        # 找出缺失的日期
-        missing_dates = sorted(all_dates - existing_dates)
+        existing_dates = sorted({d.trade_date for d in existing_data})
+        db_min = existing_dates[0]
+        db_max = existing_dates[-1]
         
-        if not missing_dates:
-            return []
-        
-        # 合并连续的缺失日期为时间段
         gaps = []
-        gap_start = missing_dates[0]
-        gap_end = missing_dates[0]
         
-        for i in range(1, len(missing_dates)):
-            if missing_dates[i] == gap_end + timedelta(days=1):
-                gap_end = missing_dates[i]
-            else:
-                gaps.append((gap_start, gap_end))
-                gap_start = missing_dates[i]
-                gap_end = missing_dates[i]
+        # 只在头部和尾部查找缺口（已覆盖范围内认为数据完整）
+        if start_date < db_min:
+            gap_days = (db_min - start_date).days
+            # 超过5天的头部缺口才认为是真实缺失（排除元旦/春节等短假期）
+            if gap_days > 5:
+                gaps.append((start_date, db_min - timedelta(days=1)))
         
-        gaps.append((gap_start, gap_end))
+        if end_date > db_max:
+            gap_days = (end_date - db_max).days
+            # 超过5天的尾部缺口才认为是真实缺失
+            if gap_days > 5:
+                gaps.append((db_max + timedelta(days=1), end_date))
+        
         return gaps
     
     def to_dataframe(self, klines: List[Any]) -> pd.DataFrame:
@@ -259,6 +256,71 @@ class MarketDatabase:
             df = df.sort_values('trade_date')
         
         return df
+
+    # ==================== 月线趋势缓存 ====================
+
+    def get_monthly_trend_cache(self, ts_code: str, year_months: List[str]) -> Dict[str, Dict]:
+        """
+        批量查询月线趋势缓存
+        
+        Args:
+            ts_code: 品种代码
+            year_months: 年月列表，如 ['2025-01', '2025-02', ...]
+        
+        Returns:
+            {year_month: {'has_trend': bool, 'direction': str}, ...}
+        """
+        session = self.get_session()
+        try:
+            results = session.query(MonthlyTrendCache).filter(
+                and_(
+                    MonthlyTrendCache.ts_code == ts_code,
+                    MonthlyTrendCache.year_month.in_(year_months)
+                )
+            ).all()
+            return {
+                r.year_month: {
+                    'has_trend': bool(r.has_trend),
+                    'direction': r.direction or 'NONE',
+                }
+                for r in results
+            }
+        finally:
+            session.close()
+
+    def save_monthly_trend_cache(self, records: List[Dict[str, Any]]) -> int:
+        """
+        批量保存月线趋势缓存（upsert：先查后更新/插入）
+
+        Args:
+            records: [{'ts_code': ..., 'year_month': ..., 'has_trend': 0/1, 'direction': ...}, ...]
+
+        Returns:
+            保存的记录数
+        """
+        session = self.get_session()
+        count = 0
+        try:
+            for rec in records:
+                existing = session.query(MonthlyTrendCache).filter(
+                    and_(
+                        MonthlyTrendCache.ts_code == rec['ts_code'],
+                        MonthlyTrendCache.year_month == rec['year_month']
+                    )
+                ).first()
+                if existing:
+                    existing.has_trend = rec['has_trend']
+                    existing.direction = rec.get('direction', 'NONE')
+                else:
+                    session.add(MonthlyTrendCache(**rec))
+                count += 1
+            session.commit()
+        except Exception as e:
+            session.rollback()
+            print(f"保存月线趋势缓存失败: {e}")
+        finally:
+            session.close()
+        return count
 
 
 if __name__ == "__main__":

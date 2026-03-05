@@ -20,7 +20,12 @@
       
       <el-table-column prop="strategy_name" label="策略" width="120" />
       
-      <el-table-column prop="vt_symbol" label="合约" width="100" />
+      <el-table-column prop="vt_symbol" label="合约" width="100">
+        <template #default="{ row }">
+          <el-tag v-if="row.vt_symbol === 'ALL'" type="warning" size="small">全品种</el-tag>
+          <span v-else>{{ row.vt_symbol }}</span>
+        </template>
+      </el-table-column>
       
       <el-table-column prop="start_date" label="开始" width="100" />
       
@@ -45,6 +50,12 @@
       <el-table-column prop="max_drawdown" label="最大回撤">
         <template #default="{ row }">
           <span class="negative">{{ row.max_drawdown?.toFixed(2) }}%</span>
+        </template>
+      </el-table-column>
+      
+      <el-table-column prop="profit_loss_ratio" label="盈亏比" width="80">
+        <template #default="{ row }">
+          {{ row.profit_loss_ratio ? row.profit_loss_ratio.toFixed(2) : '--' }}
         </template>
       </el-table-column>
       
@@ -94,19 +105,19 @@
         <div class="stat-item">
           <div class="label">买入持有</div>
           <div class="value" :class="getPnlClass(selected.buy_hold_return)">
-            {{ selected.buy_hold_return?.toFixed(2) || '--' }}%
+            {{ selected.vt_symbol === 'ALL' ? '--' : ((selected.buy_hold_return?.toFixed(2) || '--') + '%') }}
           </div>
         </div>
         <div class="stat-item">
           <div class="label">超额收益</div>
           <div class="value" :class="getPnlClass(selected.excess_return)">
-            {{ selected.excess_return?.toFixed(2) || '--' }}%
+            {{ selected.vt_symbol === 'ALL' ? '--' : ((selected.excess_return?.toFixed(2) || '--') + '%') }}
           </div>
         </div>
       </div>
       
       <!-- 图表区域：双Y轴（左资金 + 右价格 + 买卖标记） -->
-      <div class="detail-charts">
+      <div class="detail-charts" v-if="selected.equity_curve && selected.equity_curve.length > 0">
         <div class="chart-wrapper full-width">
           <div ref="combinedChartRef" class="chart combined-chart"></div>
         </div>
@@ -116,6 +127,9 @@
       <div v-if="tradePairs.length > 0" class="detail-trades">
         <h5>交易明细（共 {{ tradePairs.length }} 笔）</h5>
         <el-table :data="tradePairs" stripe size="small" class="trade-pairs-table">
+          <el-table-column v-if="selected?.vt_symbol === 'ALL'" prop="symbol_name" label="品种" width="80">
+            <template #default="{ row }">{{ row.symbol_name || row.symbol || '--' }}</template>
+          </el-table-column>
           <el-table-column prop="direction" label="方向" width="70">
             <template #default="{ row }">
               <el-tag :type="row.direction === 'LONG' ? 'success' : 'danger'" size="small">

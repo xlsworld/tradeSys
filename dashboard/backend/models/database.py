@@ -70,6 +70,7 @@ class BacktestResult(Base):
     win_trades = Column(Integer, default=0)
     loss_trades = Column(Integer, default=0)
     win_rate = Column(Float, default=0)
+    profit_loss_ratio = Column(Float, default=0)
     
     # 风险指标
     max_drawdown = Column(Float, default=0)
@@ -108,6 +109,7 @@ class BacktestResult(Base):
             'win_trades': self.win_trades,
             'loss_trades': self.loss_trades,
             'win_rate': self.win_rate,
+            'profit_loss_ratio': self.profit_loss_ratio,
             'max_drawdown': self.max_drawdown,
             'sharpe_ratio': self.sharpe_ratio,
             'buy_hold_return': self.buy_hold_return,

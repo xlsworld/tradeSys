@@ -104,6 +104,7 @@ class BacktestResponseSchema(BaseModel):
     win_trades: int
     loss_trades: int
     win_rate: float
+    profit_loss_ratio: float = 0
     max_drawdown: float
     sharpe_ratio: float
     buy_hold_return: float

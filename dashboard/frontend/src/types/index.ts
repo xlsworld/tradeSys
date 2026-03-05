@@ -92,6 +92,7 @@ export interface BacktestResult {
   win_trades: number
   loss_trades: number
   win_rate: number
+  profit_loss_ratio: number
   max_drawdown: number
   sharpe_ratio: number
   buy_hold_return: number
@@ -123,6 +124,8 @@ export interface TradePair {
   profit_pct: number
   exit_type: string
   holding_days: number
+  symbol?: string
+  symbol_name?: string
 }
 
 /**
